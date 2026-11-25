@@ -285,8 +285,13 @@ def main(config_path, flush_output, no_cuda):
         assert isinstance(sample_ids, list), 'sample_index_file must contain a JSON list of ids.'
         id_key = cfg.get("id_key", "id")
         id_to_indices = {}
-        for i, sample in enumerate(dataset):
-            id_to_indices.setdefault(str(get_field(sample, id_key)), []).append(i)
+        if "." not in id_key:
+            # Read only the id column: iterating rows materialises every sample (slow).
+            id_values = dataset[id_key]
+        else:
+            id_values = [get_field(sample, id_key) for sample in dataset]
+        for i, value in enumerate(id_values):
+            id_to_indices.setdefault(str(value), []).append(i)
         missing = [sid for sid in sample_ids if str(sid) not in id_to_indices]
         assert not missing, f'ids from sample_index_file not found in dataset: {missing[:10]}'
         selected_indices = [idx for sid in sample_ids for idx in id_to_indices[str(sid)]]
