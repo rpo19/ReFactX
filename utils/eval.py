@@ -339,6 +339,11 @@ def main(config_path, flush_output, no_cuda):
             print(f'WARNING: rootkey ({index.rootkey}) could interfere with model tokens (if using postgres index)')
 
 
+        # own_beam: ReFactX beam loop with one state per beam (refactx/beam.py).
+        # Processor states are then single-beam; beams are handled by the loop.
+        own_beam = bool(cfg.get("own_beam", False)) and not cfg.get("unconstrained_generation", False)
+        proc_beams = 1 if own_beam else cfg.get('num_beams', 1)
+
         if cfg.get("unconstrained_generation", False):
             logits_processor_list = LogitsProcessorList([])
             constrained_processor = None
@@ -346,7 +351,7 @@ def main(config_path, flush_output, no_cuda):
             logits_processor_list = get_constrained_logits_processor(
                 tokenizer,
                 index,
-                num_beams=cfg.get('num_beams', 1),
+                num_beams=proc_beams,
                 num_batches=cfg.get('batch_size', 1),
                 sentinel=cfg.get('sentinel', True),
                 fact_pattern=cfg.get('fact_pattern', '<fact>'),
@@ -417,7 +422,7 @@ def main(config_path, flush_output, no_cuda):
                     # per-request states. The helper also handles a short final
                     # batch by resizing and restoring the registered patterns.
                     constrained_processor.reset_states(
-                        num_beams=cfg.get('num_beams', 1),
+                        num_beams=proc_beams,
                         num_batches=len(questions),
                     )
 
@@ -425,14 +430,29 @@ def main(config_path, flush_output, no_cuda):
                     first_inputs = batch_inputs
 
                 _t_gen = time.perf_counter()
-                output = model.generate(
-                    **batch_inputs,
-                    logits_processor=logits_processor_list,
-                    **generation_config,
-                )
+                if own_beam:
+                    from refactx.beam import constrained_beam_search
+                    assert batch_inputs.input_ids.shape[0] == 1, 'own_beam requires batch_size 1'
+                    prompt_ids = batch_inputs.input_ids[0].tolist()
+                    gen, best_state, hit_max = constrained_beam_search(
+                        model, constrained_processor, prompt_ids,
+                        num_beams=int(cfg.get('num_beams')),
+                        max_new_tokens=generation_config.get('max_new_tokens', 1024),
+                        eos_id=eos_token_id,
+                        length_penalty=float(cfg.get('length_penalty', 1.0)),
+                    )
+                    refactx.get_constrained_states().states[0][0] = best_state
+                    seq = prompt_ids + gen + ([] if hit_max else [eos_token_id])
+                    output = torch.tensor([seq], device=batch_inputs.input_ids.device)
+                else:
+                    output = model.generate(
+                        **batch_inputs,
+                        logits_processor=logits_processor_list,
+                        **generation_config,
+                    )
                 _gen_seconds = time.perf_counter() - _t_gen
 
-                if not cfg.get("unconstrained_generation", False):
+                if not cfg.get("unconstrained_generation", False) and not own_beam:
                     refactx.get_constrained_states().beam_permutation()
 
                 for i, (question, output_i) in enumerate(zip(questions, output)):

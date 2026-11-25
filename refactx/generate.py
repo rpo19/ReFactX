@@ -969,6 +969,32 @@ class ConstrainedLogitsProcessor(LogitsProcessor):
             beam_i = self.states.get_beam_idx(i)
             self.states[batch_idx, beam_i].input_ids = input_ids[i].tolist()[:-1]
 
+    def apply_row(self, state, sequence, row):
+        """Apply the constraint or budget mask for one state to one score row, in place.
+
+        Same logic as one row of ``__call__``, for callers that manage their own
+        per-beam states (see ``refactx.beam``). ``sequence`` is the full token list
+        including the last token already fed to ``state.update``.
+        """
+        if state.is_constrained():
+            mask = torch.full((1, row.shape[-1]), -math.inf, dtype=row.dtype, device=row.device)
+            start = len(sequence) - state.get_cursor()
+            state.active_generation.constrain(sequence[start:], mask, 0)
+            row.add_(mask[0])
+            return
+        action = self._retrieval_budget_action(state)
+        if action is None:
+            return
+        kind, token = action
+        if kind == 'force':
+            row.fill_(-math.inf)
+            if 0 <= token < row.shape[-1]:
+                row[token] = 0.0
+        else:
+            for blocked in self._tool_block_ids():
+                if 0 <= blocked < row.shape[-1]:
+                    row[blocked] = -math.inf
+
     def _mask_row(self, scores):
         """Return a reusable ``(1, vocab)`` scratch buffer on ``scores.device``."""
         shape = (1, scores.shape[-1])
