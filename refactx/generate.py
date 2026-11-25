@@ -468,6 +468,18 @@ class CountBranchesGeneration(PatternConstrainedGeneration):
 # PatternConstrainedState — per-beam state machine
 # ---------------------------------------------------------------------------
 
+def _copy_value(value, memo):
+    """Copy a state attribute. Lists of ints (token ids) are copied with list();
+    deepcopy on every element dominated beam snapshots."""
+    if value is None or type(value) in (int, float, str, bool):
+        return value
+    if type(value) is list:
+        if value and type(value[0]) is int:
+            return list(value)
+        return [_copy_value(item, memo) for item in value]
+    return deepcopy(value, memo)
+
+
 class PatternConstrainedState():
     def __init__(self, tokenizer, cache_index, subtree_cache, state=0,
                  debug=False, regex_window=10, ignore_case=True,
@@ -625,7 +637,7 @@ class PatternConstrainedState():
                 out[key] = value.copy()
                 continue
             try:
-                out[key] = deepcopy(value, memo)
+                out[key] = _copy_value(value, memo)
             except TypeError:
                 # Non-copyable handle (e.g. a DB connection): share it, read-only use.
                 out[key] = value
