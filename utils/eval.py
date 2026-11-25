@@ -260,6 +260,8 @@ def main(config_path, flush_output, no_cuda):
     # normally after a constrained fact and emit stray text/punctuation.
     generation_config.setdefault('pad_token_id', pad_token_id)
     generation_config.setdefault('eos_token_id', eos_token_id)
+    # KV cache must stay on: without it generation is ~2.7x slower.
+    generation_config.setdefault('use_cache', True)
     cfg['generation_config'] = generation_config
 
     metadata = {**cfg, 'date': get_utc_date_and_time(), 'prompt_length': prompt_length}
@@ -422,11 +424,13 @@ def main(config_path, flush_output, no_cuda):
                 if first_inputs is None:
                     first_inputs = batch_inputs
 
+                _t_gen = time.perf_counter()
                 output = model.generate(
                     **batch_inputs,
                     logits_processor=logits_processor_list,
                     **generation_config,
                 )
+                _gen_seconds = time.perf_counter() - _t_gen
 
                 if not cfg.get("unconstrained_generation", False):
                     refactx.get_constrained_states().beam_permutation()
@@ -481,6 +485,7 @@ def main(config_path, flush_output, no_cuda):
                         triples=(list(map(tokenizer.decode, state.generated_triples))
                                  if state is not None else []),
                         new_tokens_generated=new_tokens_generated,
+                        generation_seconds=_gen_seconds,
                         reached_max_tokens=reached_max_tokens,
                         evaluation={
                             "precision": precision,
