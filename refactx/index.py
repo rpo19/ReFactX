@@ -725,6 +725,11 @@ class Cache():
         return next_tokens, subtree_cache
 
 class PostgresTrieIndex(Index):
+    def __deepcopy__(self, memo):
+        # Read-only handle to a shared DB connection: copies must reuse it.
+        # Deep-copying it produced an uninitialised object (no rootkey, no connection).
+        return self
+
     def __init__(self, postgresql_connection, table_name, switch_parameter : int = DEFAULT_SWITCH_PARAMETER, rootkey : int = DEFAULT_ROOTKEY, configkey = DEFAULT_CONFIGKEY, cache: Cache = None, return_state = False, do_count_leaves=False, tokenizer=None, postgres_url=None):
         super().__init__()
         self.rootkey = rootkey
