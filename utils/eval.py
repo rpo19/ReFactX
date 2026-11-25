@@ -397,6 +397,11 @@ def main(config_path, flush_output, no_cuda):
                         q,
                         enable_thinking=cfg.get("thinking", False)
                     ) for q in questions]
+                # Optional assistant prefix (e.g. "<answer>\n") forces the answer block
+                # for base models that do not emit tags. Unset = no change.
+                assistant_prefix = cfg.get("assistant_prefix") or ""
+                if assistant_prefix:
+                    prompted_batch = [p + assistant_prefix for p in prompted_batch]
 
                 batch_inputs = tokenizer(prompted_batch, return_tensors="pt", padding=True).to(model.device)
 
@@ -447,7 +452,7 @@ def main(config_path, flush_output, no_cuda):
                         and output_i[-1] != pad_token_id
                     )
 
-                    full_prediction = tokenizer.decode(output_i[start_idx:end_idx])
+                    full_prediction = assistant_prefix + tokenizer.decode(output_i[start_idx:end_idx])
                     prediction = refactx.get_answer(full_prediction)
                     prediction_complete = bool(prediction)
 
