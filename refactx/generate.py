@@ -1,5 +1,5 @@
 from transformers import LogitsProcessorList
-from refactx.index import DictIndex
+from refactx.index import DictIndex, Index
 from transformers.generation.logits_process import LogitsProcessor
 from transformers import ProcessorMixin
 import torch
@@ -605,6 +605,43 @@ class PatternConstrainedState():
 
         self.debug = other.debug
         self.debug_history = deepcopy(other.debug_history) if copy else other.debug_history
+
+    # Attributes that are large or read-only and must be shared, not copied, when
+    # a beam state is snapshotted for HF beam permutation.
+    _SHARED_SNAPSHOT_ATTRS = ('tokenizer', 'index_table', 'on_triple_generated',
+                              'on_count_generated', 'on_sentinel_generated')
+
+    def _snapshot_dict(self):
+        memo = {id(getattr(self, a)): getattr(self, a)
+                for a in self._SHARED_SNAPSHOT_ATTRS if getattr(self, a, None) is not None}
+        out = {}
+        for key, value in self.__dict__.items():
+            if isinstance(value, Index) and not isinstance(value, DictIndex):
+                # Shared read-only index (e.g. Postgres trie): never copy it.
+                out[key] = value
+                continue
+            if type(value) is DictIndex:
+                # Plain in-memory trie: structural clone is much cheaper than deepcopy.
+                out[key] = value.copy()
+                continue
+            try:
+                out[key] = deepcopy(value, memo)
+            except TypeError:
+                # Non-copyable handle (e.g. a DB connection): share it, read-only use.
+                out[key] = value
+        return out
+
+    def dump(self):
+        """Independent snapshot of this state (used by beam_permutation)."""
+        snap = PatternConstrainedState.__new__(PatternConstrainedState)
+        snap.__dict__ = self._snapshot_dict()
+        return snap
+
+    def load(self, snap, copy=True):
+        """Replace this state with a snapshot. Always copies, because one snapshot
+        can feed several beams."""
+        self.__dict__.clear()
+        self.__dict__.update(snap._snapshot_dict())
 
     def _decode_recent(self):
         text = self.tokenizer.decode(self.token_ids[-self.regex_window:])
