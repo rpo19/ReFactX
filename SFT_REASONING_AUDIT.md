@@ -117,3 +117,30 @@ Adapter from `combined/checkpoint-100` on these 2,332 traces, 100 steps,
 mask-objects (`scripts/run_kqa_gold.sh`): KQA 100-question accuracy **34%**,
 below the plain control (40%) and the mask-object adapter (43%). Training loss
 fell to 0.08, so the model mainly memorised the narrow pattern.
+
+## 8. Model selection: vanilla Qwen3.5 4B and 9B (100-ID sets)
+
+No adapter, greedy, 1024 tokens, same prompts and budgets as the HPC runs
+(angular prompt, budget 12; KQA teacher prompt, budget 8). Configs
+`configs/sel100_{4b,9b}_*.json`, script `scripts/run_model_selection.sh`.
+
+| model | KQA | 2Wiki | WebQSP | CWQ |
+|---|---:|---:|---:|---:|
+| 0.8B SFT (eval100 baseline) | 43 | 49 | 16 | 16 |
+| 4B vanilla | **49** | 51 | **27** | **29** |
+| 9B vanilla | 45 | **54** | 21 | 22 |
+
+Paired on the same questions (only-4B correct / only-9B correct): WebQSP 10/4,
+CWQ 11/4, KQA 12/8, 2Wiki 8/11. None of these is significant at n=100 (the
+largest, CWQ, is p≈0.12 on a sign test), so 9B is not better than 4B here.
+Union of the two models: WebQSP 31, CWQ 33, KQA 57, 2Wiki 62.
+
+Error classes (`utils/analyze_eval100_errors.py`): on WebQSP/CWQ about 60% of
+failures are missing_gold for both sizes (the right fact is never retrieved),
+so a larger model does not fix retrieval. On KQA, no_answer is 39% (4B) and
+47% (9B): the model gives up with "I don't know" on qualifier and attribute
+questions (cost, start time of an award, visa numbers) after using the budget
+of 8 on neighbouring facts.
+
+Recommendation: train the 4B. It is as good as or better than 9B, fits on one
+T4, and runs about 1.4x faster per question.
