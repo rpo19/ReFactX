@@ -56,21 +56,34 @@ def finish(lines, answer):
 
 
 class Graph:
-    def __init__(self, kb_path: Path):
+    def __init__(self, kb_path: Path, qualifier_format: str = "statement"):
+        self.qualifier_format = qualifier_format
         kb = json.loads(kb_path.read_text(encoding="utf-8"))
         names = prep.display_names(kb)
         if isinstance(names, tuple):
             names = names[0]
         self.adj = collections.defaultdict(lambda: collections.defaultdict(list))
         seen = set()
-        for line in prep.iter_triples(kb, names, True):
+        self.stmts = []  # (subject, relation, object, qualifier key, value): one value for that key
+        stmt_q = collections.defaultdict(lambda: collections.defaultdict(list))
+        for line in prep.iter_triples(kb, names, True, qualifier_format=qualifier_format):
             if line in seen:
                 continue
             seen.add(line)
             m = TRIPLE.match(line)
             if m:
                 s, r, o = m.groups()
+                if " | " in s:  # statement node <S | r | O> <q> <v>
+                    stmt_q[s][r].append(o)
+                    continue
                 self.adj[s][r].append(o)
+        for node, quals in stmt_q.items():
+            parts = node.split(" | ")
+            if len(parts) != 3:
+                continue
+            for q, vals in quals.items():
+                if len(vals) == 1:
+                    self.stmts.append((*parts, q, vals[0]))
         self.cls = {s: rels["instance of"][0] for s, rels in self.adj.items()
                     if len(rels.get("instance of", [])) == 1}
 
@@ -191,10 +204,8 @@ def gen_count(g, rng, subjects, banned):
 
 
 def gen_qualifier(g, rng, qual_pairs, banned):
-    s, r, q = rng.choice(qual_pairs)
-    v = g.single(s, r)
-    qv = g.single(s, f"{r} ({q})")
-    if v is None or qv is None or s in banned:
+    s, r, v, q, qv = rng.choice(qual_pairs)
+    if s in banned or v in banned:
         return None
     if g.allowed is not None and (r not in g.allowed or q not in g.quals):
         return None
@@ -207,7 +218,10 @@ def gen_qualifier(g, rng, qual_pairs, banned):
         question = f"Until when did {n} have {vb} as its {r}?"
     else:
         question = f"What is the {q} of {n}'s {r} {vb}?"
-    lines = [fact(s, r, v), fact(s, f"{r} ({q})", qv)]
+    if g.qualifier_format == "statement":
+        lines = [fact(s, r, v), fact(f"{s} | {r} | {v}", q, qv)]
+    else:
+        lines = [fact(s, r, v), fact(s, f"{r} ({q})", qv)]
     return question, finish(lines, [qv]), [qv]
 
 
@@ -250,11 +264,13 @@ def main():
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--per-kind", type=int, default=3000)
     ap.add_argument("--kinds", nargs="+", default=KINDS)
-    ap.add_argument("--prompt", default="prompts/prompt_kqa_pro_teacher_v2.yaml")
+    ap.add_argument("--prompt", default="prompts/prompt_kqa_pro_teacher_v3.yaml")
     ap.add_argument("--tokenizer", default="Qwen/Qwen3.5-4B")
     ap.add_argument("--exclude", type=Path, default=Path("configs/samples/kqapro_val_100_seed42.jsonl"))
     ap.add_argument("--train", type=Path, default=Path("/workspace/data/kqa_pro/train.jsonl"),
                     help="restrict relations to those in these gold programs ('' to allow all)")
+    ap.add_argument("--qualifier-format", choices=["flat", "statement"], default="statement",
+                    help="must match the index (see utils/prep_kqa_pro.py)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
@@ -264,7 +280,7 @@ def main():
     system = yaml.safe_load(open(args.prompt, encoding="utf-8"))
 
     rng = random.Random(args.seed)
-    g = Graph(args.kb)
+    g = Graph(args.kb, args.qualifier_format)
     if str(args.train):
         g.allowed, g.quals = train_vocab(args.train)
         print(f"train vocab: {len(g.allowed)} relations/attributes, {len(g.quals)} qualifiers")
@@ -275,13 +291,16 @@ def main():
     qual_pairs = []
     for s in subjects:
         for r, objs in g.adj[s].items():
-            m = QUAL.match(r)
+            m = QUAL.match(r) if g.qualifier_format == "flat" else None
             if m and len(objs) == 1 and g.single(s, m.group(1)) is not None:
-                qual_pairs.append((s, m.group(1), m.group(2)))
+                qual_pairs.append((s, m.group(1), g.single(s, m.group(1)), m.group(2), objs[0]))
             if len(objs) == 1 and not m and g.ok(r) and s in g.cls and as_number(objs[0]):
                 by_class_attr[(g.cls[s], r)].append(s)
             if not m and g.ok(r):
                 by_rel_objects[r].update(objs)
+    if g.qualifier_format == "statement":
+        subj_set = set(subjects)
+        qual_pairs = [st for st in g.stmts if st[0] in subj_set]
     by_class_attr = {k: v for k, v in by_class_attr.items() if len(v) >= 2}
     by_rel_objects = {r: sorted(o - banned) for r, o in by_rel_objects.items()}
     print(f"subjects {len(subjects)}, compare groups {len(by_class_attr)}, qualifier pairs {len(qual_pairs)}")

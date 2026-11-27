@@ -76,8 +76,24 @@ def display_names(kb: dict) -> tuple[dict[str, str], dict]:
 
 
 def iter_triples(kb: dict, names: dict[str, str], include_qualifiers: bool,
-                 kinds: Counter | None = None):
+                 kinds: Counter | None = None, qualifier_format: str = "flat"):
+    """Yield verbalized triples.
+
+    ``qualifier_format`` (with ``include_qualifiers``):
+    - ``flat``: ``<S> <r (q)> <v> .`` -- loses which statement the qualifier
+      belongs to whenever ``<S> <r>`` has several objects (about 90% of
+      qualified statements in KQA Pro).
+    - ``statement``: ``<S | r | O> <q> <v> .`` -- the statement is a node of
+      its own, so the qualifier stays bound to its object. Facts stay
+      three-element, so ``<count> <S> <r>`` and the sentinel are unaffected.
+    """
     kinds = kinds if kinds is not None else Counter()
+    assert qualifier_format in ("flat", "statement"), qualifier_format
+
+    def qualifier_line(subject, predicate, obj, qkey, value, kind):
+        if qualifier_format == "statement":
+            return emit(f"{subject} | {predicate} | {obj}", qkey, value, kind)
+        return emit(subject, f"{predicate} ({qkey})", value, kind)
 
     def emit(subject, predicate, obj, kind):
         subject = clean_text(subject)
@@ -107,15 +123,13 @@ def iter_triples(kb: dict, names: dict[str, str], include_qualifiers: bool,
                 line = emit(names[qid], attr.get("key", ""), obj, "attribute")
                 if line:
                     yield line
-            if include_qualifiers:
+            if include_qualifiers and (obj is not None or qualifier_format == "flat"):
                 for qkey, qvalues in attr.get("qualifiers", {}).items():
                     for qvalue in qvalues:
                         value = value_to_string(qvalue)
                         if value is not None:
-                            line = emit(
-                                names[qid],
-                                f"{attr.get('key', '')} ({qkey})",
-                                value,
+                            line = qualifier_line(
+                                names[qid], attr.get("key", ""), obj, qkey, value,
                                 "attribute_qualifier",
                             )
                             if line:
@@ -137,10 +151,8 @@ def iter_triples(kb: dict, names: dict[str, str], include_qualifiers: bool,
                     for qvalue in qvalues:
                         value = value_to_string(qvalue)
                         if value is not None:
-                            line = emit(
-                                subject,
-                                f"{predicate} ({qkey})",
-                                value,
+                            line = qualifier_line(
+                                subject, predicate, obj, qkey, value,
                                 "relation_qualifier",
                             )
                             if line:
@@ -199,20 +211,28 @@ def write_split(source: Path, destination: Path, split: str) -> int:
     ),
 )
 @click.option(
+    "--qualifier-format",
+    type=click.Choice(["flat", "statement"]),
+    default="flat",
+    show_default=True,
+    help="flat: '<S> <r (q)> <v> .'; statement: '<S | r | O> <q> <v> .' (keeps "
+         "the qualifier bound to its statement).",
+)
+@click.option(
     "--write-splits/--no-write-splits",
     default=True,
     show_default=True,
     help="Convert train/val/test to JSONL for utils/eval.py.",
 )
 def main(data_dir: Path, out_dir: Path | None, triples_name: str,
-         include_qualifiers: bool, write_splits: bool):
+         include_qualifiers: bool, qualifier_format: str, write_splits: bool):
     out_dir = out_dir or data_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     kb = json.loads((data_dir / "kb.json").read_text(encoding="utf-8"))
     names, collisions = display_names(kb)
 
     kinds = Counter()
-    triples = set(iter_triples(kb, names, include_qualifiers, kinds))
+    triples = set(iter_triples(kb, names, include_qualifiers, kinds, qualifier_format))
     triples_path = out_dir / triples_name
     with gzip.open(triples_path, "wt", encoding="utf-8") as out:
         for line in sorted(triples):
@@ -232,6 +252,7 @@ def main(data_dir: Path, out_dir: Path | None, triples_name: str,
         "unique_triples": len(triples),
         "triples_by_kind": dict(kinds),
         "include_qualifiers": include_qualifiers,
+        "qualifier_format": qualifier_format,
         "splits": split_counts,
         **collisions,
     }

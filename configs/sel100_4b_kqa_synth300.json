@@ -3,7 +3,7 @@
   "log_dir": "logs",
   "model_name": "Qwen/Qwen3.5-4B",
   "model_dtype": "float16",
-  "prompt": "prompts/prompt_kqa_pro_teacher_v2.yaml",
+  "prompt": "prompts/prompt_kqa_pro_teacher_v3.yaml",
   "wandb": false,
   "unconstrained_generation": false,
   "sentinel": true,
@@ -24,10 +24,10 @@
   "dataset": "json",
   "dataset_split": "train",
   "answer_key": "answer",
-  "experiment_name": "sel100_4b_kqa_synth300",
+  "experiment_name": "sel100_4b_kqa_synth300_statement",
   "max_tool_calls": 8,
   "data_files": "configs/samples/kqapro_val_100_seed42.jsonl",
   "choices_key": "choices",
-  "index_path": "/workspace/data/kqa_pro/kqapro_qwen36_qualifiers.pkl",
+  "index_path": "/workspace/data/kqa_pro/kqapro_qwen36_qualifiers_statement.pkl",
   "adapter_path": "sft_output_4b_kqa_synth/checkpoint-300"
 }

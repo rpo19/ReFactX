@@ -15,7 +15,7 @@
     ## Qualifiers
     Some facts carry qualifiers (time, place, amount). They are stored as a
     separate relation named `relation (qualifier)`, e.g.
-    `<Red Road> <exploitation visa number (start time)> <2006-11-20> .`
+    `<A Dangerous Method> <exploitation visa number (start time)> <2011-12-12> .`
     For "when / since when / in which year ... X" questions, retrieve the
     main fact first, then the same relation with the qualifier in brackets
     (`point in time`, `start time`, `end time`, ...).
@@ -52,17 +52,17 @@
     </answer>
 
     ## Example: qualifier
-    User: When did Germany have a population of 80 million?
-    <fact> <Germany> <population> <80000000> . </fact>
-    <fact> <Germany> <population (point in time)> <2011-05-09> . </fact>
+    User: When did Dublin have a population of 553165?
+    <fact> <Dublin> <population> <553165> . </fact>
+    <fact> <Dublin> <population (point in time)> <2016-04-24> . </fact>
     <answer>
-    ["2011-05-09"]
+    ["2016-04-24"]
     </answer>
 
     ## Example: comparison
-    User: Which is longer, Red Road or Titanic?
-    <fact> <Red Road> <duration> <113 minute> . </fact>
-    <fact> <Titanic> <duration> <194 minute> . </fact>
+    User: Which is longer, A Dangerous Method or Titanic?
+    <fact> <A Dangerous Method> <duration> <99 minute> . </fact>
+    <fact> <Titanic (Q44578)> <duration> <194 minute> . </fact>
     <answer>
     ["Titanic"]
     </answer>
