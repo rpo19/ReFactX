@@ -1,0 +1,33 @@
+{
+  "_description": "Family learnability test: fresh all-linear LoRA r16, 200 steps x 8, same 3.6k synthetic KQA traces (v4 + inverse kinds) for every family",
+  "model_name": "Qwen/Qwen3.5-4B",
+  "data": "logs/fam/synth_qwen35_4b.jsonl",
+  "mask_triples": false,
+  "max_length": 1280,
+  "batch_size": 1,
+  "grad_accum": 8,
+  "lr": 0.0001,
+  "epochs": 1,
+  "max_steps": 200,
+  "save_steps": 100,
+  "logging_steps": 10,
+  "eval_steps": 100,
+  "lora_r": 16,
+  "lora_alpha": 32,
+  "lora_dropout": 0.05,
+  "weight_decay": 0.01,
+  "optim": "adamw_torch",
+  "betas": [
+    0.9,
+    0.999
+  ],
+  "val_split": 0.02,
+  "report_to": "none",
+  "wandb_project": "sft_training",
+  "wandb_run_name": "fam-qwen35_4b",
+  "gradient_checkpointing": true,
+  "use_dora": false,
+  "mask_objects": true,
+  "lora_target_modules": "all-linear",
+  "output_dir": "sft_output_fam_qwen35_4b"
+}
