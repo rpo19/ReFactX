@@ -176,6 +176,9 @@ def tokenize_split(samples, tokenizer, args, is_train=True):
     })
 
 
+DEFAULT_LORA_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+
+
 def main():
     parser = argparse.ArgumentParser(description="SFT on positive training samples")
     parser.add_argument("--config", default=None, help="JSON config file (overrides CLI defaults)")
@@ -201,6 +204,9 @@ def main():
     parser.add_argument("--lora-alpha", type=int, default=32, help="LoRA alpha")
     parser.add_argument("--lora-dropout", type=float, default=0.05, help="LoRA dropout")
     parser.add_argument("--use-dora", action="store_true", help="Use DoRA (slower; LoRA is the default)")
+    parser.add_argument("--lora-target-modules", nargs="+", default=list(DEFAULT_LORA_TARGETS),
+                        help="LoRA targets; 'all-linear' covers every linear layer but lm_head "
+                             "(needed for LFM2, and for the Gated DeltaNet layers of Qwen3.5)")
     parser.add_argument(
         "--gradient-checkpointing", action=argparse.BooleanOptionalAction,
         default=True, help="Trade compute for memory (default: true)",
@@ -281,7 +287,8 @@ def main():
             r=args.lora_r,
             lora_alpha=args.lora_alpha,
             lora_dropout=args.lora_dropout,
-            target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+            target_modules=("all-linear" if args.lora_target_modules in ("all-linear", ["all-linear"])
+                            else list(args.lora_target_modules)),
             use_dora=args.use_dora,
             bias="none",
         )

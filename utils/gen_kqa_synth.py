@@ -15,6 +15,8 @@ Kinds (``--kinds``):
   count      How many <r> does <S> have?                   (<count> tool)
   qualifier  What is the <q> of the <r> <V> of <S>?         (r (q) qualifier)
   verify     Is <O> the <r> of <S>?                         (half are no)
+  inverse    Which <class> has <O> as its <r>?               (<O> <is r of> <S>, --rules)
+  inverse_hop What is the <r2> of the <class> whose <r> is <O>?
 
 Rows: {"id", "question", "gt_answer", "full_prediction", "prompt", "kind",
 "dataset", "trace_source"}; ``prompt`` is the chat-templated system prompt
@@ -41,7 +43,7 @@ TRIPLE = re.compile(r"^<(.*)> <(.*)> <(.*)> \.$")
 QUAL = re.compile(r"^(.*) \((.*)\)$")
 NUM = re.compile(r"^(-?\d+(?:\.\d+)?)(?: (.+))?$")
 DATE = re.compile(r"^\d{4}(-\d{2}-\d{2})?$")
-KINDS = ["1hop", "2hop", "3hop", "compare", "count", "qualifier", "verify"]
+KINDS = ["1hop", "2hop", "3hop", "compare", "count", "qualifier", "verify", "inverse", "inverse_hop"]
 SKIP_HOP = {"instance of", "title", "name", "official website", "native label",
             "described at URL", "image", "logo image"}
 
@@ -50,9 +52,29 @@ def fact(s, r, o):
     return f"<fact> <{s}> <{r}> <{o}> . </fact>"
 
 
+TEMPLATE = {"pre": "", "eot": "<|im_end|>"}  # set per tokenizer in main(), see turn_markers()
+
+
 def finish(lines, answer):
     block = "<answer>\n" + json.dumps([bare(str(a)) for a in answer], ensure_ascii=False) + "\n</answer>"
-    return "\n".join(lines + [block]) + "<|im_end|>"
+    return TEMPLATE["pre"] + "\n".join(lines + [block]) + TEMPLATE["eot"]
+
+
+def turn_markers(tok, system):
+    """Text around the assistant content for this chat template.
+
+    ``eot`` is what the template writes after the content (``<|im_end|>``,
+    ``<|eot_id|>``, ``<|end_of_text|>``...). ``pre`` closes a reasoning block
+    the generation prompt opened (LFM2.5 always starts the turn with ``<think>``):
+    the trace then begins with an empty thought.
+    """
+    msgs = system + [{"role": "user", "content": "Q?"}]
+    gen = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+    full = tok.apply_chat_template(msgs + [{"role": "assistant", "content": "§"}],
+                                   tokenize=False, enable_thinking=False)
+    eot = full.split("§")[-1].rstrip("\n")
+    pre = "</think>\n" if gen.rstrip().endswith("<think>") else ""
+    return {"pre": pre, "eot": eot}
 
 
 class Graph:
@@ -244,6 +266,38 @@ def gen_verify(g, rng, subjects, by_rel_objects, banned):
     return f"Is {bare(asked)} the {r} of {bare(s)}?", finish([fact(s, r, o)], [ans]), [ans]
 
 
+def described(g, s):
+    """How a question refers to S without naming it: its class, or 'what'."""
+    c = g.cls.get(s)
+    return f"the {bare(c)}" if c else "the entity"
+
+
+def gen_inverse(g, rng, inv_pairs, banned):
+    """Which <class> has <r> <O>?  ->  <O> <is r of> <S>   (S is unique for (r, O))."""
+    r, o, s = rng.choice(inv_pairs)
+    if s in banned or o in banned:
+        return None
+    q = f"Which {described(g, s)[4:]} has {bare(o)} as its {r}?"
+    return q, finish([fact(o, g.inverse[r], s)], [s]), [s]
+
+
+def gen_inverse_hop(g, rng, inv_pairs, banned):
+    """What is the <r2> of the <class> whose <r> is <O>?  ->  inverse fact, then forward fact."""
+    r, o, s = rng.choice(inv_pairs)
+    if s in banned or o in banned:
+        return None
+    cands = [r2 for r2 in g.hop_rels(s) if r2 != r]
+    if not cands:
+        return None
+    r2 = pick(g, rng, cands)
+    x = g.adj[s][r2][0]
+    if x in banned or x == o:
+        return None
+    q = f"What is the {r2} of {described(g, s)} whose {r} is {bare(o)}?"
+    q = q[0].upper() + q[1:]
+    return q, finish([fact(o, g.inverse[r], s), fact(s, r2, x)], [x]), [x]
+
+
 def banned_names(path: Path):
     out = set()
     if not path.exists():
@@ -264,7 +318,9 @@ def main():
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--per-kind", type=int, default=3000)
     ap.add_argument("--kinds", nargs="+", default=KINDS)
-    ap.add_argument("--prompt", default="prompts/prompt_kqa_pro_teacher_v3.yaml")
+    ap.add_argument("--prompt", default="prompts/prompt_kqa_pro_teacher_v4.yaml")
+    ap.add_argument("--rules", type=Path, default=Path("configs/rules/kqa_inverse.yaml"),
+                    help="inverse rules served by the eval index (refactx.rules); used by the inverse kinds")
     ap.add_argument("--tokenizer", default="Qwen/Qwen3.5-4B")
     ap.add_argument("--exclude", type=Path, default=Path("configs/samples/kqapro_val_100_seed42.jsonl"))
     ap.add_argument("--train", type=Path, default=Path("/workspace/data/kqa_pro/train.jsonl"),
@@ -278,6 +334,8 @@ def main():
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(args.tokenizer)
     system = yaml.safe_load(open(args.prompt, encoding="utf-8"))
+    TEMPLATE.update(turn_markers(tok, system))
+    print(f"template: pre={TEMPLATE['pre']!r} eot={TEMPLATE['eot']!r}")
 
     rng = random.Random(args.seed)
     g = Graph(args.kb, args.qualifier_format)
@@ -301,6 +359,18 @@ def main():
     if g.qualifier_format == "statement":
         subj_set = set(subjects)
         qual_pairs = [st for st in g.stmts if st[0] in subj_set]
+    # Inverse relations exactly as refactx.rules derives them at eval time.
+    from refactx.rules import load_rules, select_inverse
+    triples = [(s, r, o) for s, rels in g.adj.items() for r, objs in rels.items() for o in objs]
+    g.inverse = select_inverse(triples, load_rules(args.rules)["inverse"])
+    rev = collections.defaultdict(list)
+    for s, r, o in triples:
+        if r in g.inverse:
+            rev[(r, o)].append(s)
+    subj_set = set(subjects)
+    inv_pairs = [(r, o, ss[0]) for (r, o), ss in rev.items()
+                 if len(ss) == 1 and ss[0] in subj_set and o not in banned and g.ok(r)]
+    print(f"inverse relations {len(g.inverse)}, unique inverse pairs {len(inv_pairs)}")
     by_class_attr = {k: v for k, v in by_class_attr.items() if len(v) >= 2}
     by_rel_objects = {r: sorted(o - banned) for r, o in by_rel_objects.items()}
     print(f"subjects {len(subjects)}, compare groups {len(by_class_attr)}, qualifier pairs {len(qual_pairs)}")
@@ -313,6 +383,8 @@ def main():
         "count": lambda: gen_count(g, rng, subjects, banned),
         "qualifier": lambda: gen_qualifier(g, rng, qual_pairs, banned),
         "verify": lambda: gen_verify(g, rng, subjects, by_rel_objects, banned),
+        "inverse": lambda: gen_inverse(g, rng, inv_pairs, banned),
+        "inverse_hop": lambda: gen_inverse_hop(g, rng, inv_pairs, banned),
     }
     counts = collections.Counter()
     seen = set()
