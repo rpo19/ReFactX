@@ -255,6 +255,9 @@ def main(config_path, flush_output, no_cuda):
         rules_cfg = cfg["index_rules"]
         index = build_rules_index(index, rules_cfg["triples"], rules_cfg["rules"], tokenizer)
 
+    if tokenizer.pad_token is None:
+        # e.g. Llama 3: no pad token; padding is only used for batching.
+        tokenizer.pad_token = tokenizer.eos_token
     pad_token_id = tokenizer.pad_token_id
     eos_token_id = tokenizer.eos_token_id
 
