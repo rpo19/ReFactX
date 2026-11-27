@@ -1,0 +1,9 @@
+# Inverse relations for KQA Pro, derived in memory at load time (refactx/rules.py).
+# Nothing is stored: <S> <r> <O> . with r selected below also answers <O> <is r of> <S> .
+inverse:
+  name: "is {relation} of"
+  max_avg_fanin: 2.0
+  min_facts: 20
+  include: []
+  exclude: ["instance of"]
+  names: {}

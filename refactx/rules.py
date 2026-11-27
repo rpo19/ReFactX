@@ -1,0 +1,161 @@
+"""Derived relations defined by rules, served next to a base index.
+
+The KB stays as it is: no derived fact is written to the triple file, the
+pickle or Postgres. A rules file says which relations get an inverse and how
+it is named; at load time the inverse view is derived in memory from the base
+triples and served together with the base index by :class:`UnionIndex`.
+
+Rule file (YAML)::
+
+    inverse:
+      name: "is {relation} of"   # <S> <r> <O> .  also answers  <O> <is r of> <S> .
+      max_avg_fanin: 2.0         # invert r when facts(r) / distinct objects(r) <= this
+      min_facts: 20              # ...and r has at least this many facts
+      include: []                # always invert these
+      exclude: ["instance of"]   # never invert these
+      names: {}                  # per-relation name overrides, e.g. {"instance of": "has instance"}
+
+Low average fan-in selects identifying relations (websites, ISNI, codes,
+titles, populations): starting from the value reaches one subject or a few.
+Statement nodes (``<S | r | O> <q> <v>``) are never inverted.
+
+``<count>`` and the sentinel only use leaf counts, which :class:`UnionIndex`
+sums, so both keep working over the union.
+"""
+from __future__ import annotations
+
+import collections
+import gzip
+import re
+
+import yaml
+
+from refactx.index import DictIndex, EmptyIndexException, Index, TripleNotFoundException
+
+TRIPLE = re.compile(r"^<(.*)> <(.*)> <(.*)> \.$")
+
+
+class UnionIndex(Index):
+    """Union of prefix tries: next tokens are merged and leaf counts summed.
+
+    The first index is the base one and receives the lookup kwargs (the
+    Postgres backend keeps its subtree cache on the decode state); the others
+    are in-memory views.
+    """
+
+    def __init__(self, indexes):
+        super().__init__()
+        self.indexes = list(indexes)
+        base = self.indexes[0]
+        self.is_thread_safe = all(getattr(i, "is_thread_safe", False) for i in self.indexes)
+        for attr in ("rootkey", "switch_parameter", "tokenizer_name"):
+            setattr(self, attr, getattr(base, attr, None))
+
+    def __deepcopy__(self, memo):  # read-only during decoding: share it
+        return self
+
+    def set_tokenizer(self, tokenizer):
+        super().set_tokenizer(tokenizer)
+        for index in self.indexes:
+            index.set_tokenizer(tokenizer)
+
+    def next_tokens(self, sequence, **kwargs):
+        merged, extra, found = {}, {}, False
+        for i, index in enumerate(self.indexes):
+            try:
+                tokens, ext = index.next_tokens(sequence, **(kwargs if i == 0 else {}))
+            except (EmptyIndexException, TripleNotFoundException):
+                continue
+            found = True
+            if i == 0:
+                extra = ext
+            for tok, n in tokens.items():
+                merged[tok] = merged.get(tok, 0) + n
+        if not found:
+            raise TripleNotFoundException(sequence)
+        return merged, extra
+
+    def flush_cache(self):
+        for index in self.indexes:
+            flush = getattr(index, "flush_cache", None)
+            if callable(flush):
+                flush()
+
+
+def _open(path):
+    return gzip.open(path, "rt", encoding="utf-8") if str(path).endswith(".gz") else open(path, encoding="utf-8")
+
+
+def _read_triples(path):
+    with _open(path) as fh:
+        for line in fh:
+            m = TRIPLE.match(line.strip())
+            if m:
+                yield m.groups()
+
+
+def load_rules(path):
+    with open(path, encoding="utf-8") as fh:
+        return yaml.safe_load(fh) or {}
+
+
+def select_inverse(triples, rule):
+    """Return {relation: inverse name} for the relations the rule inverts."""
+    facts = collections.Counter()
+    objects = collections.defaultdict(set)
+    for s, r, o in triples:
+        if " | " in s:
+            continue
+        facts[r] += 1
+        objects[r].add(o)
+    max_fanin = float(rule.get("max_avg_fanin", 2.0))
+    min_facts = int(rule.get("min_facts", 20))
+    include, exclude = set(rule.get("include") or []), set(rule.get("exclude") or [])
+    pattern, names = rule.get("name", "is {relation} of"), rule.get("names") or {}
+    chosen = {}
+    for r, n in facts.items():
+        if r in exclude:
+            continue
+        if r in include or (n >= min_facts and n / len(objects[r]) <= max_fanin):
+            chosen[r] = names.get(r, pattern.format(relation=r))
+    return chosen
+
+
+def derive_inverse(triples, chosen, existing):
+    """Inverse lines for the chosen relations, skipping lines already in the KB."""
+    out = []
+    for s, r, o in triples:
+        name = chosen.get(r)
+        if name is None or " | " in s:
+            continue
+        line = f"<{o}> <{name}> <{s}> ."
+        if line not in existing:
+            out.append(line)
+    return sorted(set(out))
+
+
+def build_rules_index(base_index, triples_path, rules_path, tokenizer, prefix=" ", verbose=True):
+    """Wrap ``base_index`` with the relations derived by ``rules_path``.
+
+    ``triples_path`` is the verbalized triple file the base index was built
+    from (``.txt`` or ``.txt.gz``, one ``<S> <r> <O> .`` per line).
+    """
+    rules = load_rules(rules_path)
+    triples = list(_read_triples(triples_path))
+    views = []
+    if "inverse" in rules:
+        chosen = select_inverse(triples, rules["inverse"])
+        existing = {f"<{s}> <{r}> <{o}> ." for s, r, o in triples}
+        lines = derive_inverse(triples, chosen, existing)
+        if verbose:
+            print(f"rules: {len(chosen)} inverse relations, {len(lines):,} derived facts (in memory)")
+        view = DictIndex()
+        view.set_tokenizer(tokenizer)
+        view.verbalized_triples = [prefix + line for line in lines]
+        view.tokenize_triples(batch_size=10_000)
+        view.clean()
+        views.append(view)
+        view.inverse_relations = chosen
+    union = UnionIndex([base_index] + views)
+    union.set_tokenizer(tokenizer)
+    return union

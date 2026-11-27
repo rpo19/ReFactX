@@ -249,6 +249,11 @@ def main(config_path, flush_output, no_cuda):
         index_kwargs["tokenizer"] = tokenizer
     index = refactx.load_index(index_path, **index_kwargs)
     index.set_tokenizer(tokenizer)
+    if cfg.get("index_rules"):
+        # Derived relations (e.g. inverses) applied in memory; see refactx/rules.py.
+        from refactx.rules import build_rules_index
+        rules_cfg = cfg["index_rules"]
+        index = build_rules_index(index, rules_cfg["triples"], rules_cfg["rules"], tokenizer)
 
     pad_token_id = tokenizer.pad_token_id
     eos_token_id = tokenizer.eos_token_id
