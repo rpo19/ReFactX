@@ -3,7 +3,7 @@
   "log_dir": "logs",
   "model_name": "microsoft/Phi-4-mini-instruct",
   "model_dtype": "float16",
-  "prompt": "prompts/prompt_kqa_pro_teacher_v3.yaml",
+  "prompt": "prompts/prompt_kqa_pro_teacher_v4.yaml",
   "wandb": false,
   "unconstrained_generation": false,
   "sentinel": true,
@@ -32,5 +32,9 @@
   "max_tool_calls": 8,
   "data_files": "configs/samples/kqapro_val_100_seed42.jsonl",
   "choices_key": "choices",
-  "index_path": "/workspace/data/kqa_pro/kqapro_phi4mini_qualifiers_statement.pkl"
+  "index_path": "/workspace/data/kqa_pro/kqapro_phi4mini_qualifiers_statement.pkl",
+  "index_rules": {
+    "triples": "/workspace/data/kqa_pro/qualifiers_statement/kqa_pro_triples_qualifiers_statement.txt.gz",
+    "rules": "configs/rules/kqa_inverse.yaml"
+  }
 }
