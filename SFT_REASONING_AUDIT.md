@@ -144,3 +144,30 @@ of 8 on neighbouring facts.
 
 Recommendation: train the 4B. It is as good as or better than 9B, fits on one
 T4, and runs about 1.4x faster per question.
+
+## 9. KQA index: statement qualifiers and rule-derived inverses (Qwen3.5-4B, greedy)
+
+Flat qualifier triples `<S> <r (q)> <v>` lose which statement a qualifier
+belongs to for about 90% of qualified statements. The statement format
+`<S | r | O> <q> <v>` keeps it (`utils/prep_kqa_pro.py --qualifier-format
+statement`). Inverse relations `<O> <is r of> <S>` are derived in memory at
+load time from `configs/rules/kqa_inverse.yaml` (`refactx/rules.py`, 278
+relations with average fan-in <= 2, 136k facts, nothing stored).
+
+| setup | 100-ID KQA | named entity (Find) | described entity (FindAll) | 200 qualifier q. |
+|---|---:|---:|---:|---:|
+| prompt v1, flat index | 49 | 39/72 | 10/28 | |
+| prompt v2, flat index | 46 | | | 36.5 |
+| prompt v3, statement index | 47 | 36/72 | 11/28 | 41.0 |
+| prompt v3, statement, synthetic SFT 300 steps | 47 | 35/72 | 12/28 | (pending) |
+| **prompt v4, statement + inverse rules** | **56** | 37/72 | **19/28** | |
+
+The inverse relations are used in 68 of 100 traces. The 200 qualifier
+questions (`configs/samples/kqapro_val_qual200_seed42.jsonl`, disjoint from
+the 100) show +4.5 for the statement format. Synthetic SFT (21k
+memreason-style traces, `utils/gen_kqa_synth.py`) teaches the format but not
+accuracy: its questions always name the subject, while the failures are
+mostly about reaching an entity described by its values.
+
+Beam search with the own implementation (4 beams, 4B) does not help: WebQSP
+28 vs 27 greedy, CWQ 22 vs 29.
