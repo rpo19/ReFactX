@@ -19,20 +19,23 @@ sft() { local gpu=$1 slug=$2
 free_gb() { df --output=avail -BG / | tail -1 | tr -dc 0-9; }
 rmhub() { rm -rf "$HUB/models--${1//\//--}"; echo "$(date +%T) removed cache $1 (free $(free_gb)G)"; }
 
-# wait for the runs queued earlier (9B on both GPUs, then Qwen2.5-3B on 0 and LFM2.5-2.6B on 1)
+if [ "$1" != "--medium-only" ]; then
+# wait for the 9B run (both GPUs)
 until done_eval msel_kqa_qwen35_9b; do sleep 60; done
-rmhub Qwen/Qwen3.5-9B
+[ -d "$HUB/models--Qwen--Qwen3.5-9B" ] && rmhub Qwen/Qwen3.5-9B
+hf download Qwen/Qwen2.5-3B-Instruct > /dev/null 2>&1
 hf download meta-llama/Llama-3.2-3B-Instruct > /dev/null 2>&1
 hf download ibm-granite/granite-4.1-3b > /dev/null 2>&1
 
-lane0() { until [ -f logs/msel/QWEN25_DONE ]; do sleep 60; done
+lane0() { ev 0 msel_kqa_qwen25_3b
           ev 0 fam_kqa_granite41_3b_zs
           sft 0 qwen35_4b; sft 0 qwen25_3b; sft 0 llama32_3b; touch logs/fam/LANE0_DONE; }
-lane1() { until [ -f logs/msel/LFM_DONE ]; do sleep 60; done
+lane1() { ev 1 msel_kqa_lfm25_2_6b
           ev 1 fam_kqa_llama32_3b_zs
           sft 1 qwen3_4b; sft 1 granite41_3b; sft 1 lfm25_2_6b; touch logs/fam/LANE1_DONE; }
 lane0 & lane1 &
 wait
+fi
 
 # medium, zero-shot only
 for p in "qwen25_7b Qwen/Qwen2.5-7B-Instruct 16" "qwen3_8b Qwen/Qwen3-8B 17" "lfm25_8b_a1b LiquidAI/LFM2.5-8B-A1B 18"; do

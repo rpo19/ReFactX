@@ -171,3 +171,57 @@ mostly about reaching an entity described by its values.
 
 Beam search with the own implementation (4 beams, 4B) does not help: WebQSP
 28 vs 27 greedy, CWQ 22 vs 29.
+
+## 10. Model families: 7-9B zero-shot and small-size SFT learnability (KQA val 100)
+
+Setup for every run: prompt v4, statement-qualifier index built with the
+model's own tokenizer, rule-derived inverses (`configs/rules/kqa_inverse.yaml`),
+greedy decoding. Script: `scripts/run_family_night.sh`, logs in `logs/fam/`.
+
+### 7-9B, no training (both T4s)
+
+| family | model | KQA | "I don't know" | notes |
+|---|---|---:|---:|---|
+| Granite 4.1 | granite-4.1-8b | **64** | 12 | |
+| Llama 3 | Llama-3.1-8B-Instruct | **64** | 12 | |
+| Qwen3 | Qwen3-8B (thinking off) | 63 | 9 | |
+| Qwen3.5 | Qwen3.5-9B | 56 | 29 | same as the 4B: size does not help |
+| Qwen2.5 | Qwen2.5-7B-Instruct | 45 | 14 | skips the index on 22 questions |
+| LFM2.5 | LFM2.5-8B-A1B | 3 | 29 | calls its native tool syntax instead of `<fact>` |
+
+### ~3-4B, before and after the same SFT
+
+Same 3,600 synthetic traces for every family (`utils/gen_kqa_synth.py`,
+9 kinds incl. `inverse` / `inverse_hop`; only the chat template differs),
+fresh LoRA r16 on all linear layers, 200 steps x 8, lr 1e-4, mask objects.
+
+| model | zero-shot | SFT 200 | delta | Find (70) | FindAll (30) | no-fact answers | facts/q | train s/step |
+|---|---:|---:|---:|---|---|---|---|---:|
+| Qwen3.5-4B | 56 | 57 | +1 | 37 -> 40 | 19 -> 17 | 2 -> 3 | 4.6 -> 2.1 | 37 |
+| Qwen3-4B-2507 | 48 | 57 | +9 | 34 -> 42 | 14 -> 15 | 18 -> 1 | 3.4 -> 2.6 | 16 |
+| Qwen2.5-3B | 20 | 57 | +37 | 14 -> 38 | 6 -> 19 | 63 -> 2 | 1.5 -> 3.4 | |
+| Granite-4.1-3B | 47 | 53 | +6 | 34 -> 36 | 13 -> 17 | 66 -> 5 | 1.3 -> 2.1 | |
+| Llama-3.2-3B | 43 | 47 | +4 | 28 -> 33 | 15 -> 14 | 0 -> 0 | 4.2 -> 3.0 | |
+| LFM2.5-2.6B | 0 | 54 | +54 | 0 -> 39 | 0 -> 15 | 100 -> 3 | 0.0 -> 3.2 | |
+
+Reading (n=100, one standard error is about 5 points):
+
+- After SFT the families end within 53-57: the comparison does not separate
+  them. The zero-shot score does not predict the post-SFT one (Qwen2.5-3B 20 -> 57,
+  LFM 0 -> 54).
+- The synthetic data is the ceiling, not the model. Traces have 1-3 facts, and
+  models that retrieved more zero-shot learn to retrieve less (Qwen3.5-4B
+  4.6 -> 2.1 facts/question); FindAll questions do not improve for anyone.
+- Granite-3B's zero-shot 47 is mostly choice guessing: 66 answers with no fact.
+- LFM2.5 (both sizes) ignores the prompt format zero-shot but learns it fully
+  in 200 steps.
+- The LoRA module list used before (`q_proj ... down_proj`) covered 5% of
+  LFM2.5's linear layers and 65% of Qwen3.5-4B's (no Gated DeltaNet
+  projections). All runs here use `all-linear`.
+- Dense models train 2.3x faster than Qwen3.5-4B on a T4 (16 vs 37 s/step) because
+  Gated DeltaNet runs on the torch fallback.
+
+Consequences: the next gain has to come from data (longer multi-step traces,
+FindAll-style filtered questions, gold-program traces), and the family choice
+can rest on the 8B ceiling plus training cost: Granite 4.1, Llama 3 and Qwen3
+(dense) over Qwen3.5.
