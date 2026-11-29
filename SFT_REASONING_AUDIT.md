@@ -225,3 +225,49 @@ Consequences: the next gain has to come from data (longer multi-step traces,
 FindAll-style filtered questions, gold-program traces), and the family choice
 can rest on the 8B ceiling plus training cost: Granite 4.1, Llama 3 and Qwen3
 (dense) over Qwen3.5.
+
+## 11. In-domain transfer of mix v3, counts, sentinel
+
+### Mix v3 (27B correct traces) in-domain, Qwen3.5-4B, 100 questions each
+
+| dataset | vanilla | mix v3 SFT 200 |
+|---|---:|---:|
+| KQA val | 56 | 72 |
+| 2Wiki | 51 | 62 |
+| Mintaka test | 47 | 45 (8 don't know) |
+| WebQSP | 27 | 23 |
+| CWQ | 29 | 26 (26 don't know) |
+
+Gains only on Wikidata multi-hop. Mintaka is half of mix v3 and still does
+not move: the model keeps reading ~9 facts/q and hitting the sentinel on 70/100,
+consistent with Mintaka answers not being reachable by fact retrieval alone.
+
+### KQA Count questions (`configs/samples/kqapro_val_count100_seed42.jsonl`)
+
+6 choices per question, so chance is ~17%.
+
+| model | acc | uses `<count>` | acc with / without `<count>` |
+|---|---:|---:|---|
+| Qwen3.5-4B zero-shot | 23 | 49 | 31 / 16 |
+| Qwen3.5-4B synth | 20 | 70 | 21 / 17 |
+| Qwen3.5-4B mix v3 | 20 | 79 | 22 / 14 |
+| Qwen3-4B zero-shot | 21 | 59 | 24 / 17 |
+| Qwen3-4B synth | 29 | 38 | 26 / 31 |
+| Qwen3-4B mix v3 | 24 | 91 | 24 / 22 |
+
+All near chance. The tool is used (mix v3 teaches "count directly", up to 91%),
+but on the wrong (S, r): `<count> <video game> <instance of>`,
+`<count> <ISNI> <is ISNI of>`. KQA counts are compositional (52/100 contain
+and/or/comparison filters; "How many X are Y or Z"), while `<count>` returns
+the fan-out of one (S, r). Class membership needs `<C> <has instance>`, which
+the rules exclude. Counts need either set traces (enumerate, filter, count)
+or a count over an inverse class relation; mix v3 count traces (Mintaka style,
+single-relation) do not transfer.
+
+### Sentinel (`<no further records>`) on KQA val 100
+
+Fires in 31-52 questions per run; 100% of occurrences are re-requests of an
+already retrieved (S, r) prefix, often mid-relation. After it the trained
+model mostly moves to a new fact (mix v3 Qwen3-4B: 84 new fact / 22 answer /
+25 sentinel again). Accuracy with a sentinel ~0.60 vs ~0.82 without. The
+intended use (enumerate all objects, then sentinel) appears 0-2 times per run.
