@@ -40,8 +40,10 @@ class RuleGeneration(PatternConstrainedGeneration):
         self.show_results = show_results
         self.register = register
         self.execute = execute
-        self.constraint = kg.rule_constraint(**(constraint_kwargs or {}))
+        self.constraint_kwargs = constraint_kwargs or {}
+        self.constraint = kg.rule_constraint(**self.constraint_kwargs)
         self.vocab = vocab or SortedVocab.for_tokenizer(tokenizer)
+        self.vocab.prefetch_first(self.constraint)      # cached, or computed now
         self._cc = {}
         self._forced = []
         self.rule_text = None
@@ -83,6 +85,10 @@ class RuleGeneration(PatternConstrainedGeneration):
         tail = self.close_text
         if self.execute:
             self.result = self.kg.evaluate(self.rule_text, register=self.register)
+            if self.result.ok and self.result.registered:
+                # the schema changed: prepare the first-token mask of the next
+                # rule in the background while the model writes free text
+                self.vocab.prefetch_first(self.kg.rule_constraint(**self.constraint_kwargs))
             tail += self.result_open + self.result.summary(self.show_results) + self.result_close
         self.state.rule_blocks.append(self)
         self._forced = self._encode(tail)

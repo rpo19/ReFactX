@@ -205,6 +205,14 @@ class VadalogRuleConstraint:
         self.max_arity = max([len(t) for t in self.schema.values()] + [1])
         self.reserved = set(RESERVED) | {p.lower() for p in self.schema}
         self._fixed_cache = {}
+        # everything that decides which rules are accepted: equal signatures
+        # give equal masks (used to cache masks across constraint objects)
+        self.signature = (
+            tuple(sorted(self.schema.items())),
+            tuple(sorted((t, id(n)) for t, n in self.tries.items())),
+            head, head_arity, max_body_literals, self.max_head_arity, max_number_digits,
+            max_name_len, self.variables, allow_negation, allow_aggregates, leading_space,
+            tuple(sorted(self.ordered)))
         start = [((("hname", _ctx(), ())), frozenset(), None)]
         if leading_space:
             start.append((("lead", _ctx(), ()), frozenset(), None))

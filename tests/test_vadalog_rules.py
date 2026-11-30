@@ -221,6 +221,30 @@ def test_no_equality_on_aggregate_result(kg):
         assert kg.evaluate(r).ok
 
 
+
+def test_token_mask_cache_and_name_shortcut_are_exact(kg):
+    """The cached first-token mask and the head-name shortcut give the same
+    tokens as the full walk; registering a rule changes the signature."""
+    from refactx.rules.token_mask import SortedVocab
+    vocab = SortedVocab(_tokenizer())
+    c = kg.rule_constraint()
+    assert set(vocab.allowed(c, c.initial)) == set(vocab.allowed_slow(c, c.initial))
+    c2 = kg.rule_constraint()
+    assert c2.signature == c.signature
+    vocab.allowed(c2, c2.initial)
+    assert vocab.hits >= 1                                   # same KG state: cache hit
+    for prefix in [" n", " ow", " own", " is_", " count", " " + "a" * 31, " q1_"]:
+        sub = c.consume(c.initial, prefix)
+        assert set(vocab.allowed(c, sub)) == set(vocab.allowed_slow(c, sub)), prefix
+    kg.add_rule('cache_probe(X) :- own(X, "b", P).')
+    try:
+        c3 = kg.rule_constraint()
+        assert c3.signature != c.signature                   # new relation: new KG state
+        assert set(vocab.allowed(c3, c3.initial)) == set(vocab.allowed_slow(c3, c3.initial))
+    finally:
+        kg.reset_rules()
+
+
 def test_segments():
     from refactx.rules.full_mode import segments
     text = ("I check. <kg> <a> <own> <b> . </kg>\nthen <rule> q(X) :- own(X, \"b\", _). </rule>\n"
