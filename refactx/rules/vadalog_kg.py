@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import os
 import pickle
+import re
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -118,10 +119,13 @@ class VadalogKG:
     views:     {property: relation} -- e.g. expose ``reachable`` through its
                symmetric closure ``reach`` while rules still see the stored one.
     cache:     optional path to a pickle of the reasoning result.
+    constraint_kwargs: defaults for :meth:`rule_constraint` (e.g.
+               ``ordered_types``, ``max_body_literals``) for this KG.
     """
 
     def __init__(self, program, base, schema, derived, entities, constants=None,
-                 symmetric=(), views=None, cache=None, options=None, verbose=True):
+                 symmetric=(), views=None, cache=None, options=None, verbose=True,
+                 constraint_kwargs=None):
         _require_vadalog()
         self.program = program.strip() + "\n"
         self.base = {p: [tuple(r) for r in rows] for p, rows in base.items()}
@@ -131,6 +135,7 @@ class VadalogKG:
         self.constants = {t: sorted(set(v)) for t, v in (constants or {}).items()}
         self.symmetric = set(symmetric)
         self.views = dict(views or {})
+        self.constraint_kwargs = dict(constraint_kwargs or {})
         self.options = options or Options()
         self.verbose = verbose
         self.session_rules = []           # [(head, rule text)]
@@ -216,7 +221,8 @@ class VadalogKG:
         return self._tries
 
     def rule_constraint(self, **kw):
-        return VadalogRuleConstraint(self.schema(), self.constant_tries(), **kw)
+        return VadalogRuleConstraint(self.schema(), self.constant_tries(),
+                                     **dict(self.constraint_kwargs, **kw))
 
     # ------------------------------------------------------------ level 2 / 3
     def _view(self, pred):
@@ -283,6 +289,36 @@ class VadalogKG:
         head = rule.head[0]
         return tuple(types.get(getattr(t, "name", None), ANY) for t in head.terms)
 
+    @staticmethod
+    def _distinct_aggregates(text, rule):
+        """Give aggregates set semantics by adding Vadalog contributors.
+
+        A stratified aggregate folds one value per body *match*, so
+        ``population(X, P), N = count(X)`` counts X once per population value
+        and ``role(X, "c", _), N = count(X)`` once per role.  The questions mean
+        "how many distinct X", so ``count(V)`` becomes ``count(V, <V>)``, and
+        ``sum/avg(P)`` get the named body variables outside the group-by as
+        contributors (duplicates that differ only in ``_`` count once).
+        ``min``/``max`` do not depend on duplicates."""
+        head_vars = {t.name for t in rule.head[0].terms if hasattr(t, "name")}
+        body_vars = []
+        for lit in rule.body:
+            if not lit.negated:
+                for t in lit.atom.terms:
+                    name = getattr(t, "name", None)
+                    if name and name != "_" and name not in body_vars:
+                        body_vars.append(name)
+
+        def sub(m):
+            op, var = m.group(1), m.group(2)
+            if op == "count":
+                return "count(%s, <%s>)" % (var, var)
+            contrib = [v for v in body_vars if v not in head_vars]
+            if op in ("sum", "avg") and contrib:
+                return "%s(%s, <%s>)" % (op, var, ", ".join(contrib))
+            return m.group(0)
+        return re.sub(r"\b(count|sum|avg|min|max)\(([A-Z])\)", sub, text)
+
     def evaluate(self, text, register=False):
         """Run one rule with Vadalog over the relations it uses.
 
@@ -317,7 +353,8 @@ class VadalogKG:
                              and res.head not in dict(self.session_rules)):
                 raise ValueError("%s is already a predicate of the KG" % res.head)
             res.types = self._infer_types(rule)
-            prog = load_text(res.rule + '\n@output("%s").' % res.head)
+            prog = load_text(self._distinct_aggregates(res.rule, rule)
+                             + '\n@output("%s").' % res.head)
             # a rule sees a relation the way <kg> shows it (e.g. reachable as
             # its symmetric closure), so both modes agree
             facts = {p: self.relations[self._view(p)] for p in body}

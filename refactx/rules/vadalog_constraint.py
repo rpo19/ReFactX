@@ -179,7 +179,8 @@ class VadalogRuleConstraint:
     def __init__(self, schema, constants=None, head=None, head_arity=None,
                  max_body_literals=4, max_head_arity=3, max_number_digits=4,
                  max_name_len=32, variables=VARS, allow_negation=True,
-                 allow_aggregates=True, leading_space=True):
+                 allow_aggregates=True, leading_space=True,
+                 ordered_types=(NUMBER,)):
         self.schema = {p: tuple(t) for p, t in schema.items()}
         self.tries = {}
         for ctype, values in (constants or {}).items():
@@ -198,6 +199,8 @@ class VadalogRuleConstraint:
         self.variables = tuple(variables)
         self.allow_negation = allow_negation
         self.allow_aggregates = allow_aggregates
+        # types with an order: `> >= < <=` and `min/max` apply to them
+        self.ordered = set(ordered_types) | {NUMBER}
         self.max_arity = max([len(t) for t in self.schema.values()] + [1])
         self.reserved = set(RESERVED) | {p.lower() for p in self.schema}
         self._fixed_cache = {}
@@ -297,7 +300,7 @@ class VadalogRuleConstraint:
         if kind == "gop":
             var, ctype = extra
             ops = list(EQ_OPS)
-            if ctype in (NUMBER, ANY):
+            if ctype in self.ordered or ctype == ANY:
                 ops += ORD_OPS
             return [self._fx(op) for op in ops]
         if kind == "grhs":
@@ -314,7 +317,8 @@ class VadalogRuleConstraint:
             var, agg = extra
             types = self._types(env)
             return [self._fx(v) for v, t in types.items()
-                    if agg == "count" or compatible(t, NUMBER)]
+                    if agg == "count" or compatible(t, NUMBER)
+                    or (agg in ("min", "max") and t in self.ordered)]
         if kind == "aggclose":
             return [self._fx(")")]
         if kind == "end":

@@ -181,3 +181,19 @@ def test_segments():
             "<result> 1 fact: q(\"a\") </result>\n<answer>\n[\"a\"]\n</answer>")
     kinds = [k for k, _ in segments(text)]
     assert kinds == ["free", "kg", "free", "rule", "free", "result", "free", "answer"]
+
+
+def test_aggregates_count_distinct_values():
+    """count/sum range over distinct values, not over body matches."""
+    from refactx.rules.vadalog_kg import VadalogKG
+    base = {"own": [("a", "b", 60.0), ("a", "c", 10.0), ("d", "b", 10.0)],
+            "role": [("p", "a", "ceo"), ("p", "a", "director"), ("q", "a", "ceo")]}
+    kg = VadalogKG("", base, SCHEMA, [], ["a", "b", "c", "d", "p", "q"],
+                   constants={"role": ["ceo", "director"]}, verbose=False)
+    assert kg.evaluate('n(N) :- role(X, "a", _), N = count(X).').rows == [(2,)]
+    assert kg.evaluate('n(N) :- role(X, "a", R), N = count(X).').rows == [(2,)]
+    # a join that repeats X: still 2 distinct owners of something owned by a
+    assert kg.evaluate('n(N) :- own(X, Y, P), own("a", Y, Q), N = count(X).').rows == [(2,)]
+    # sum keeps one value per distinct contribution (Y), even if P repeats
+    assert kg.evaluate('s(S) :- own("a", Y, P), S = sum(P).').rows == [(70,)]
+    assert kg.evaluate('s(S) :- own(X, Y, P), S = sum(P).').rows == [(80,)]
