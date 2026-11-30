@@ -1,6 +1,6 @@
 """Character-level constraint for ONE Vadalog rule: syntax x semantics.
 
-Port of the Nemo constraint (``ReFactX-with-Rules/stage4/rule_constraint.py``)
+Port of the Nemo constraint (``stage4/rule_constraint.py`` of the ReFactX-with-Rules repo)
 to Vadalog syntax, extended with argument *types* and negation.  At every
 character it knows which characters keep the rule completable, so a logits
 processor can mask every token that would lead to an invalid rule.
