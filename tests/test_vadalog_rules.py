@@ -243,3 +243,9 @@ def test_aggregates_count_distinct_values():
     # sum keeps one value per distinct contribution (Y), even if P repeats
     assert kg.evaluate('s(S) :- own("a", Y, P), S = sum(P).').rows == [(70,)]
     assert kg.evaluate('s(S) :- own(X, Y, P), S = sum(P).').rows == [(80,)]
+    res = kg.add_rule('k(N) :- role(X, "a", _), N = count(X).')
+    assert res.executed == 'k(N) :- role(X, "a", _), N = count(X, <X>).'
+    assert dict(kg.session_rules)["k"] == res.executed          # exported as executed
+    # `_` must not become a contributor (it is parsed as a variable `_<n>`)
+    assert kg.evaluate('s(X, S) :- own(X, Y, P), role(_, X, _), S = sum(P).').rows == [("a", 70)]
+    assert kg.evaluate('v(A) :- own(X, "b", P), role(_, X, _), A = avg(P).').rows == [(60,)]

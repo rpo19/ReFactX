@@ -83,7 +83,8 @@ class _Runner(Runner if Runner is not None else object):
 @dataclass
 class RuleResult:
     """Outcome of one rule sent to Vadalog."""
-    rule: str
+    rule: str                     # as written by the model
+    executed: str | None = None   # as run by Vadalog (distinct aggregates, see _distinct_aggregates)
     head: str | None = None
     arity: int = 0
     types: tuple = ()
@@ -306,7 +307,8 @@ class VadalogKG:
             if not lit.negated:
                 for t in lit.atom.terms:
                     name = getattr(t, "name", None)
-                    if name and name != "_" and name not in body_vars:
+                    # `_` is parsed as a fresh variable named `_<n>`: not a contributor
+                    if name and not name.startswith("_") and name not in body_vars:
                         body_vars.append(name)
 
         def sub(m):
@@ -353,8 +355,8 @@ class VadalogKG:
                              and res.head not in dict(self.session_rules)):
                 raise ValueError("%s is already a predicate of the KG" % res.head)
             res.types = self._infer_types(rule)
-            prog = load_text(self._distinct_aggregates(res.rule, rule)
-                             + '\n@output("%s").' % res.head)
+            res.executed = self._distinct_aggregates(res.rule, rule)
+            prog = load_text(res.executed + '\n@output("%s").' % res.head)
             # a rule sees a relation the way <kg> shows it (e.g. reachable as
             # its symmetric closure), so both modes agree
             facts = {p: self.relations[self._view(p)] for p in body}
@@ -376,7 +378,8 @@ class VadalogKG:
     def _register(self, res):
         with self._lock:
             self.session_rules = [(h, r) for h, r in self.session_rules if h != res.head]
-            self.session_rules.append((res.head, res.rule))
+            # keep the executed text, so an exported program derives the same facts
+            self.session_rules.append((res.head, res.executed or res.rule))
             self._schema[res.head] = res.types
             self.relations[res.head] = res.rows
             self._index(res.head)
