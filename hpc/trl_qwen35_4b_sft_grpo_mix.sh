@@ -45,7 +45,7 @@ cd "$SLURM_SUBMIT_DIR"
 
 # The shared DB on this cluster exposes the Freebase table as
 # qwen36fbwikiprops (with an r); override when the target DB differs:
-#   FREEBASE_TABLE=qwen36fbwikipops sbatch ...
+#   FREEBASE_TABLE=qwen36fbwikiprops sbatch ...
 FREEBASE_TABLE="${FREEBASE_TABLE:-qwen36fbwikiprops}"
 
 export INDEX="$POSTGRES_CONNECTION"

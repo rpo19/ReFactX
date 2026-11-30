@@ -362,7 +362,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Do not auto-use logs/sft_training_mix*.jsonl")
     parser.add_argument("--wikidata-table", default="qwen36")
     parser.add_argument("--freebase-table", default="qwen36fbwikiprops",
-                        help="Freebase table; use qwen36fbwikipops on databases that name it without the r")
+                        help="Freebase table (qwen3fbwikiprops for Qwen3-vocab models)")
     parser.add_argument("--count-target", type=int, default=0,
                         help="Number of count-type training questions to keep (Mintaka)")
     parser.add_argument("--allow-overlap-types", nargs="*", default=[],

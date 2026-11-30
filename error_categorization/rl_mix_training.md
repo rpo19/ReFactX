@@ -8,17 +8,17 @@ CWQ, with the KB table carried per example.
 | Datasets | Table | Notes |
 |---|---|---|
 | Mintaka, 2Wiki | `qwen36` | Wikidata |
-| WebQSP, CWQ | `qwen36fbwikipops` | Freebase, as present in the local DB |
+| WebQSP, CWQ | `qwen36fbwikiprops` | Freebase, as present in the local DB |
 
 The Freebase table name is inconsistent in the repository: `hpc/populate_fb.sh`
 and the eval configs use **`qwen36fbwikiprops`** (with `r`), while the local
-database has **`qwen36fbwikipops`** (without `r`). The live local table
+database has **`qwen36fbwikiprops`** (without `r`). The live local table
 `qwen36fbwikiprops` does not exist. The builder takes `--freebase-table`, so use
 the name that actually exists on the target cluster:
 
 ```bash
 # local / this DB
-python -m utils.build_rl_dataset --freebase-table qwen36fbwikipops ...
+python -m utils.build_rl_dataset --freebase-table qwen36fbwikiprops ...
 # cluster, if hpc/populate_fb.sh was actually used
 python -m utils.build_rl_dataset --freebase-table qwen36fbwikiprops ...
 ```
@@ -36,7 +36,7 @@ python -m utils.build_rl_dataset \
   --count-target 1400 \
   --allow-overlap-types count \
   --exclude-from sft_training_mix_supported.jsonl.gz \
-  --freebase-table qwen36fbwikipops
+  --freebase-table qwen36fbwikiprops
 ```
 
 - Uses train/validation splits only.
@@ -62,7 +62,7 @@ questions excluded) produced **8,200 records**:
 | train | 2,000 | 2,000 | 2,000 | 2,000 |
 | validation | 50 | 50 | 50 | 50 |
 
-Index split: 4,100 `qwen36` + 4,100 `qwen36fbwikipops`. All 8,200 questions are
+Index split: 4,100 `qwen36` + 4,100 `qwen36fbwikiprops`. All 8,200 questions are
 unique, train/validation are disjoint, and there are no empty questions or
 answers.
 
@@ -285,7 +285,7 @@ python tests/test_tool_callbacks.py    # 4 passed
 
 Smoke tests:
 
-- 0.8B, both indexes: routed `qwen36` + `qwen36fbwikipops`, 0 misses.
+- 0.8B, both indexes: routed `qwen36` + `qwen36fbwikiprops`, 0 misses.
 - 4B + SFT adapter, one step: reward received per-example datasets
   (`['cwq','cwq','2wiki','2wiki']`) and the mixed batch loaded both indexes.
 

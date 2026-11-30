@@ -148,8 +148,8 @@ For each RoG train question:
 1. search the `graph` field for a directed path from a question entity to each
    gold answer;
 2. map every edge to a fact that exists in the actual Freebase trie
-   `qwen36fbwikipops` (the `qwen36fbwikiprops` spelling in older configs/logs
-   does not exist locally);
+   `qwen36fbwikiprops` (named `qwen36fbwikipops` locally until 2026-11-30, as
+   in older logs);
 3. keep the question only when every answer is reachable through verified facts.
 
 Run in 8 shards per dataset:

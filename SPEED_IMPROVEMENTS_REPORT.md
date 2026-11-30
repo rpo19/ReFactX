@@ -403,7 +403,7 @@ python utils/benchmark_efficiency.py processor
 
 The existing 0.8B mixed-index smoke run (`configs/trl_mix_smoke.json`) still
 completes one GSPO step and initial/final validation with both `qwen36` and
-`qwen36fbwikipops` tables and zero routing misses.
+`qwen36fbwikiprops` tables and zero routing misses.
 
 ### 5. Tests
 

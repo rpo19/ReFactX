@@ -7,7 +7,7 @@
     "eval_split": "validation",
     "dataset_column": "dataset",
     "index_table_column": "index_table",
-    "index_tables": ["qwen36", "qwen36fbwikipops"],
+    "index_tables": ["qwen36", "qwen36fbwikiprops"],
     "default_index_table": "qwen36",
     "prompt": "prompts/prompt_qwen36_angular2_nothink.yaml",
     "question_key": "question",

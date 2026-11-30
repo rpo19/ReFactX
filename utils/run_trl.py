@@ -83,7 +83,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--index", default=None, help="Optional ReFactX prefix-tree index URL (defaults to INDEX in .env)")
     parser.add_argument("--tablename", default=None, help="PostgreSQL index table name")
     parser.add_argument("--index-tables", nargs="+", default=None,
-                        help="KB tables to preload for per-example routing (e.g. qwen36 qwen36fbwikipops)")
+                        help="KB tables to preload for per-example routing (e.g. qwen36 qwen36fbwikiprops)")
     parser.add_argument("--default-index-table", default=None,
                         help="Fallback KB table when a sample has no usable index_table")
     parser.add_argument("--index-table-column", default=None,

@@ -2,7 +2,7 @@
 
 For each question the RoG ``graph`` field is searched for a directed path from a
 question entity to each gold answer.  Every path edge is then mapped to a fact
-that actually exists in the ReFactX prefix tree (``qwen36fbwikipops``) and the
+that actually exists in the ReFactX prefix tree (``qwen36fbwikiprops``) and the
 trace is kept only when all answers are reachable.  This filters out questions
 whose dataset labels disagree with the KB and produces traces grounded in the
 same facts the constrained decoder can generate at inference time.
@@ -274,7 +274,7 @@ def main():
     parser.add_argument("--prompt", default="prompts/prompt_compact.yaml")
     parser.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
     parser.add_argument("--index-model", default="Qwen/Qwen3.6-27B")
-    parser.add_argument("--table", default="qwen36fbwikipops")
+    parser.add_argument("--table", default="qwen36fbwikiprops")
     parser.add_argument("--max-samples", type=int, default=None,
                         help="Maximum samples to process (per shard)")
     parser.add_argument("--num-shards", type=int, default=1)

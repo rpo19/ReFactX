@@ -26,7 +26,7 @@
   "answer_key": "answer",
   "sample_index_file": "configs/samples/webqsp_test_100_seed42.json",
   "id_key": "id",
-  "tablename": "qwen36fbwikipops",
+  "tablename": "qwen36fbwikiprops",
   "experiment_name": "prelim100_webqsp_sft08b_compact",
   "adapter_path": "sft_output_08b_compact"
 }

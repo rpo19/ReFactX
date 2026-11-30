@@ -4,7 +4,7 @@ Prerequisites::
 
     pip install "refactx[vllm]"
     export REFACTX_INDEX=/path/to/triples.txt      # or postgres://...?tablename=...
-    # optional: export REFACTX_INDEX_TABLES=qwen36,qwen36fbwikipops
+    # optional: export REFACTX_INDEX_TABLES=qwen36,qwen36fbwikiprops
     # optional: export REFACTX_SENTINEL=1
     # optional: export REFACTX_FORCE_CONSTRAINED=1   # skip trigger detection
 
