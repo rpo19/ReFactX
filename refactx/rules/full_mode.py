@@ -172,6 +172,31 @@ class Trace:
                    self.seconds, table))
 
 
+class PresencePenalty:
+    """``presence_penalty`` as in the OpenAI / vLLM API (transformers only has
+    the multiplicative ``repetition_penalty``): subtract ``penalty`` from the
+    logit of every token already present in the *generated* text (the prompt
+    is not counted).  Qwen3.5 recommends 1.5 in non-thinking mode."""
+
+    def __init__(self, penalty, prompt_len):
+        self.penalty = penalty
+        self.prompt_len = prompt_len
+
+    def __call__(self, input_ids, scores):
+        import torch
+        gen = input_ids[:, self.prompt_len:]
+        if gen.shape[1] == 0 or not self.penalty:
+            return scores
+        seen = torch.zeros_like(scores, dtype=torch.bool)
+        seen.scatter_(1, gen, True)
+        return scores - self.penalty * seen.to(scores.dtype)
+
+
+# Qwen3.5 model card, instruct (non-thinking) mode, general tasks
+QWEN35_NOTHINK_SAMPLING = dict(temperature=0.7, top_p=0.8, top_k=20, min_p=0.0,
+                               presence_penalty=1.5)
+
+
 class FullModeSession:
     """Model + tokenizer + KG + prompt: ``session.ask(question)`` -> Trace."""
 
@@ -189,7 +214,8 @@ class FullModeSession:
             messages, tokenize=False, add_generation_prompt=True, enable_thinking=thinking)
 
     def ask(self, question, max_new_tokens=768, do_sample=False, thinking=False,
-            keep_rules=False, streamer=None, constrained=True, **gen_kwargs):
+            keep_rules=False, streamer=None, constrained=True, presence_penalty=0.0,
+            **gen_kwargs):
         import torch
         if not keep_rules:
             self.kg.reset_rules()
@@ -198,10 +224,14 @@ class FullModeSession:
         inputs = tok(self.prompt(question, thinking), return_tensors="pt").to(self.model.device)
         if do_sample:
             gen_kwargs = dict(dict(temperature=0.7, top_p=0.8, top_k=20), **gen_kwargs)
+        procs = [self.processor] if constrained else []
+        if presence_penalty:
+            # before the constraint mask, so a forced token stays the only option
+            procs.insert(0, PresencePenalty(presence_penalty, inputs.input_ids.shape[1]))
         t0 = time.time()
         with torch.no_grad():
             out = self.model.generate(
-                **inputs, logits_processor=[self.processor] if constrained else [],
+                **inputs, logits_processor=procs,
                 max_new_tokens=max_new_tokens, do_sample=do_sample, num_beams=1,
                 streamer=streamer, **gen_kwargs)
         gen = out[0][inputs.input_ids.shape[1]:]

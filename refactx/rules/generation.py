@@ -21,6 +21,7 @@ rule is complete the class
 from __future__ import annotations
 
 import math
+import re
 import time
 
 from refactx.generate import PatternConstrainedGeneration
@@ -31,7 +32,7 @@ class RuleGeneration(PatternConstrainedGeneration):
     def __init__(self, state, tokenizer, start_idx, kg, close_text=" </rule>\n",
                  result_open="<result> ", result_close=" </result>\n",
                  show_results=20, register=True, execute=True, vocab=None,
-                 constraint_kwargs=None):
+                 constraint_kwargs=None, forbid_repeats=True):
         super().__init__(state, tokenizer, start_idx)
         self.kg = kg
         self.close_text = close_text
@@ -48,6 +49,9 @@ class RuleGeneration(PatternConstrainedGeneration):
         self.steps = []            # per generated token: (#allowed, seconds)
         self.mask_seconds = 0.0
         self.error = None
+        # refuse a rule that only renames an earlier rule of the same answer
+        self.forbid_repeats = forbid_repeats
+        self.blocked = 0           # tokens removed for that reason
         if not hasattr(state, "rule_blocks"):
             state.rule_blocks = []
 
@@ -83,6 +87,56 @@ class RuleGeneration(PatternConstrainedGeneration):
         self.state.rule_blocks.append(self)
         self._forced = self._encode(tail)
 
+    @staticmethod
+    def _literals(body):
+        """Split a rule body on the top-level ``", "`` (outside quotes/parens)."""
+        out, cur, depth, quoted = [], [], 0, False
+        i = 0
+        while i < len(body):
+            ch = body[i]
+            if ch == '"':
+                quoted = not quoted
+            elif not quoted and ch == "(":
+                depth += 1
+            elif not quoted and ch == ")":
+                depth -= 1
+            if not quoted and depth == 0 and body.startswith(", ", i):
+                out.append("".join(cur))
+                cur = []
+                i += 2
+                continue
+            cur.append(ch)
+            i += 1
+        out.append("".join(cur))
+        return out
+
+    @classmethod
+    def rule_key(cls, text):
+        """A rule up to its head name and to the order/duplication of its
+        literals: two rules with the same key derive the same facts."""
+        text = text.strip().rstrip(".")
+        head, sep, body = text.partition(" :- ")
+        args = head[head.find("("):] if sep else head
+        return args, frozenset(lit.strip() for lit in cls._literals(body))
+
+    def _seen(self):
+        return {self.rule_key(b.rule_text): b.rule_text for b in self.state.rule_blocks
+                if b.rule_text and b.error is None}
+
+    def _no_repeats(self, text, subset, allowed, seen):
+        """Drop the tokens that would complete a rule already run in this
+        answer.  Returns ``None`` when every allowed token would."""
+        spell = self.vocab.spelling
+        kept = []
+        for tid in allowed:
+            sp = spell[tid]
+            if ("." in sp and self.rule_key(text + sp) in seen
+                    and self.constraint.accepting(self.constraint.consume(subset, sp))):
+                continue
+            kept.append(tid)
+        self.blocked += len(allowed) - len(kept)
+        return kept or None
+
     # ------------------------------------------------------------ main hook
     def constrain(self, sequence, mask, mask_idx):
         if self._forced:
@@ -107,6 +161,22 @@ class RuleGeneration(PatternConstrainedGeneration):
                                         + "error: incomplete rule" + self.result_close)
             self._emit_forced(mask, mask_idx)
             return
+        seen = self._seen() if self.forbid_repeats else None
+        if seen:
+            kept = self._no_repeats(text, subset, allowed, seen)
+            if kept is None:
+                # the only way to finish is an earlier rule again: close the
+                # block without running it, and say so
+                self.error = "repeat"
+                self.rule_text = text.strip()
+                self.state.rule_blocks.append(self)
+                self._forced = self._encode(
+                    self.close_text + self.result_open
+                    + "error: this is the same rule as an earlier one, not run again; "
+                      "try a different predicate" + self.result_close)
+                self._emit_forced(mask, mask_idx)
+                return
+            allowed = kept
         mask[mask_idx, allowed] = 0
         dt = time.perf_counter() - t0
         self.mask_seconds += dt

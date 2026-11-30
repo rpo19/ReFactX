@@ -163,6 +163,7 @@ _NUM_MARK = NumSpec("0")
 # ---------------------------------------------------------------- frames
 # frame = (kind, ctx, extra)
 #   ctx   = (head, head_vars, n_lits, n_atoms, agg_done)
+#           agg_done is False, or the aggregate result variable once written
 #   extra = kind-specific tuple
 def _ctx(head="", head_vars=(), n_lits=0, n_atoms=0, agg_done=False):
     return (head, head_vars, n_lits, n_atoms, agg_done)
@@ -300,6 +301,10 @@ class VadalogRuleConstraint:
         if kind == "gop":
             var, ctype = extra
             ops = list(EQ_OPS)
+            if var == agg_done:
+                # Vadalog reads `N == x` on the aggregate result as a second
+                # assignment of N and rejects the rule; `!=`, `<`, ... work
+                ops.remove(" == ")
             if ctype in self.ordered or ctype == ANY:
                 ops += ORD_OPS
             return [self._fx(op) for op in ops]
@@ -392,7 +397,7 @@ class VadalogRuleConstraint:
             return [(("aggclose", ctx, (var, rtype)), env)]
         if kind == "aggclose":
             var, rtype = extra
-            ctx = (head, head_vars, n_lits + 1, n_atoms, True)
+            ctx = (head, head_vars, n_lits + 1, n_atoms, var)
             return [(("litsep", ctx, ()), env | {(var, rtype)})]
         raise AssertionError(kind)
 

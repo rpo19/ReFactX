@@ -175,6 +175,52 @@ def test_rule_generation_runs_vadalog_and_forces_result(kg):
     assert gen.result.ok and "big" in kg.schema()
 
 
+
+def test_rule_generation_refuses_a_renamed_repeat(kg):
+    """A rule equal to an earlier one of the same answer up to the head name
+    cannot be completed; changing the body still can."""
+    torch = pytest.importorskip("torch")
+    from refactx.generate import PatternConstrainedState
+    from refactx.index import DictIndex
+    from refactx.rules.generation import RuleGeneration
+    tok = _tokenizer()
+    state = PatternConstrainedState(tok, DictIndex(), DictIndex())
+    first = RuleGeneration(state, tok, 0, kg=kg)
+    first._finish(' big(X) :- own(X, "c", P), P > 40.')
+    key = RuleGeneration.rule_key
+    assert key(" big(X) :- a(X).") == key("big2(X) :- a(X).")
+    assert key('q(X) :- a(X, "u, v (w)"), b(X).') == key('r(X) :- b(X), a(X, "u, v (w)"), b(X).')
+    assert key("q(X) :- a(X).") != key("q(X, Y) :- a(X), b(Y).")
+    gen = RuleGeneration(state, tok, 0, kg=kg)
+    dot = tok.encode(".")[0]
+    mask = torch.full((1, len(tok)), -math.inf)
+    gen.constrain(tok.encode(' big2(X) :- own(X, "c", P), P > 40'), mask, 0)
+    assert mask[0, dot] == -math.inf and gen.blocked >= 1
+    assert (mask[0] == 0).sum() > 0                  # e.g. more digits, ", "
+    mask = torch.full((1, len(tok)), -math.inf)
+    gen.constrain(tok.encode(' big2(X) :- own(X, "c", P), P > 41'), mask, 0)
+    assert mask[0, dot] == 0
+    # repeating a literal does not make it a new rule; when finishing is the
+    # only option left, the block is closed without running the rule
+    RuleGeneration(state, tok, 0, kg=kg)._finish(' t(X) :- own(X, "c", P), P > 1000.')
+    gen = RuleGeneration(state, tok, 0, kg=kg, constraint_kwargs=dict(max_body_literals=3))
+    mask = torch.full((1, len(tok)), -math.inf)       # 4 digits, 3 literals: only "." is left
+    gen.constrain(tok.encode(' t2(X) :- own(X, "c", P), P > 1000, P > 1000'), mask, 0)
+    assert gen.error == "repeat" and (mask[0] == 0).sum() == 1
+
+
+def test_no_equality_on_aggregate_result(kg):
+    """Vadalog rejects `N == x` after `N = agg(...)` ("assigned twice")."""
+    c = kg.rule_constraint()
+    assert not c.accepts(' q(X, N) :- own(X, Y, P), N = count(Y), N == 2.')
+    assert c.accepts(' q(X, N) :- own(X, Y, P), N = count(Y), N != 2.')
+    assert c.accepts(' q(X, N) :- own(X, Y, P), N = count(Y), N > 2.')
+    assert c.accepts(' q(X, N) :- own(X, Y, P), P == 2, N = count(Y).')
+    for r in [' q(X, N) :- own(X, Y, P), N = count(Y), N != 2.',
+              ' q(X, N) :- own(X, Y, P), N = sum(P), N > P.']:
+        assert kg.evaluate(r).ok
+
+
 def test_segments():
     from refactx.rules.full_mode import segments
     text = ("I check. <kg> <a> <own> <b> . </kg>\nthen <rule> q(X) :- own(X, \"b\", _). </rule>\n"

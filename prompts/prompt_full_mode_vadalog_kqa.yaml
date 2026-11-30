@@ -38,7 +38,6 @@
       e.g. `spouse__start_time(S, O, V)`: S married O in V; `population__point_in_time(E, P, T)`.
     - Names that are shared by several entities carry their id: `Cher (Q12003)`.
 
-    Predicates, by signature:
     {SCHEMA}
 
     ## Method
@@ -80,6 +79,15 @@
 
     <answer>
     ["1975"]
+    </answer>
+
+    User: When was the population of Marquette County 67077?
+    The date is a qualifier of the population statement with value 67077.
+    <rule> when(T) :- population__point_in_time("Marquette County", 67077, T). </rule>
+    <result> 1 fact: when("2010-04-01") </result>
+
+    <answer>
+    ["2010-04-01"]
     </answer>
 
     User: Which film has the official website http://www.lovelybones.com?
