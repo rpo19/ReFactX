@@ -327,3 +327,65 @@ Causes seen in the traces:
   object (same failure as KQA counts, section 11).
 - The old gold-path traces (SFT_08B_EXPERIMENTS.md section 6) teach none of this:
   one fact per hop, then answer.
+
+Planned fixes, cheapest first:
+1. Decode-time relation blocklist (no training): wrap the Freebase index so
+   `type`, `name`, `notable for` and statistical-series relations cannot be
+   generated; re-evaluate the current adapter. Measures the budget lost to them.
+2. Verified Freebase traces v2 from the RoG graphs, unlike the old path traces:
+   disambiguation (probe wrong candidate, switch), full enumeration to the
+   sentinel with all objects answered, enumerate-then-filter for conjunctions
+   (same format also fixes KQA counts). 3-5k added to mix v3, retrain Qwen3-4B.
+3. Index (longer term): readable disambiguation suffix instead of `(m/...)`,
+   e.g. `Saint Michael (parish, Barbados)`; needs a table rebuild (~16 h each).
+4. Paper: report Hits@1 and F1 next to exact match.
+
+## 14. Entity disambiguation and entity tagging
+
+### Question entities vs KB subjects (RoG q_entity, 100-question test samples, `qwen3fbwikiprops`)
+
+| | WebQSP (100 entities) | CWQ (156 entities) |
+|---|---:|---:|
+| exact KB subject, unique | 28 | 77 |
+| exact subject + same-title variants `(...)` / `(m/...)` | 62 | 64 |
+| ...of which the bare title exists | 58 | 45 |
+| only as a prefix of longer titles | 9 | 7 |
+| not found | 10 | 15 |
+
+- Most question entities exist; the bare Wikipedia title is usually the
+  intended one, while the `(m/...)` variants are secondary Freebase topics
+  (recordings, editions, duplicates). The model nevertheless often decodes an
+  `(m/...)` variant first (section 13: CWQ 34 questions, 27 wrong).
+- Not found = mention/label differs from the title: `United States of America` vs
+  `United States`, `Portuguese Language` vs `Portuguese language`,
+  `Saint Michael Parish`, `Allahu Akbar` (the anthem is `Allahu Akbar (anthem)`),
+  `United States Dollar`. This is entity linking, not retrieval.
+- Bug found and fixed: `KBResolver.text_path` (utils/build_path_sft.py) walked
+  the trie greedily with the longest matching token and no backtracking, so it
+  missed existing subjects (`Vienna` is `Vi`+`enna`, `Keyshia Cole`). With
+  backtracking, found entities go from 69 to 90 (WebQSP) and 95 to 141 (CWQ).
+  The old path-trace yields (39.5% / 34.7%) were partly this bug.
+
+### Entity tagging as an SFT task
+
+Gold entity links exist for every dataset in the mix:
+- KQA Pro: program arguments (`Find(entity)`) are KB names, exact.
+- WebQSP / CWQ: RoG `q_entity` names; link to the KB subject by checking which
+  candidate (bare title, `(...)`, `(m/...)` variants, case variants) has facts
+  matching the RoG `graph` edges of that entity. No MIDs needed (the original
+  MID-annotated releases on HF need remote code; not used).
+- 2Wiki: entities of the evidence triples; Mintaka: `questionEntity` with
+  Wikidata ids and names.
+
+Proposed formats (to test in this order):
+1. Auxiliary task, no new tool: question -> `<entity> <KB subject> </entity>` per
+   entity, constrained by the subject trie (the same trie, cut at the closing
+   `>`). Mixed into SFT (e.g. 20%), then the trace starts from the tagged
+   subjects. Cheap: thousands of examples from the train splits, no teacher.
+2. Disambiguation step inside traces when a title is shared: read the
+   `description` of the bare title, and if it does not fit, the next variant;
+   built from the RoG graph (correct candidate known).
+3. Optional tool `<candidates> Saint Michael` returning the variants with the
+   first words of each description, if 1-2 are not enough.
+Evaluation: entity accuracy (tagged subject == gold link) and the section 13
+"ambiguous first entity" error count, before/after.

@@ -60,21 +60,31 @@ class KBResolver:
         """Token ids whose decoded text equals *target*, using one coherent state."""
         if target in self._path_cache:
             return self._path_cache[target]
+        # Depth-first with backtracking: the longest matching token is tried
+        # first, but it can lead to a dead end (e.g. " <Vienna" is spelled
+        # "Vi" + "enna" in the trie, not "Vien" + "na"), so shorter ones are
+        # tried next. A greedy walk missed many existing subjects.
         state = self._state()
-        ids, text, steps = [], "", 0
-        while text != target:
-            options = self.next_tokens(ids, state)
-            matches = [
-                token for token in options
-                if target.startswith(text + self.tokenizer.decode([token]))
-            ]
-            if not matches or steps > 200:
-                self._path_cache[target] = None
+        decode = lambda t: self.tokenizer.decode([t])
+        budget = [3000]
+
+        def walk(ids, text):
+            if text == target:
+                return ids
+            budget[0] -= 1
+            if budget[0] < 0:
                 return None
-            token = max(matches, key=lambda t: len(self.tokenizer.decode([t])))
-            ids.append(token)
-            text += self.tokenizer.decode([token])
-            steps += 1
+            options = self.next_tokens(ids, state)
+            matches = sorted(
+                (t for t in options if target.startswith(text + decode(t))),
+                key=lambda t: -len(decode(t)))
+            for token in matches:
+                found = walk(ids + [token], text + decode(token))
+                if found is not None:
+                    return found
+            return None
+
+        ids = walk([], "")
         self._path_cache[target] = ids
         return ids
 
