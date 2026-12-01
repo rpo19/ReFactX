@@ -284,9 +284,14 @@ New Freebase table for the Qwen3 vocabulary (same triples and parameters as
 | Qwen3-4B-2507 zero-shot | 48 | 9 | 14 |
 | Qwen3-4B mix v3 (200 steps) | 71 | 26 | 20 |
 | Qwen3-4B no-Mintaka (2,813 rows, 1 epoch, 345 steps) | 63 | 25 | 24 |
+| Qwen3-4B mix v3 full epoch (5,561 rows, 681 steps) | 70 | 27 | 24 |
 
 Zero-shot Qwen3 under-retrieves on Freebase (WebQSP 3.1 facts/q, 100 tokens/q,
 14 answers without facts; Qwen3.5 9.9 facts/q, 415 tokens/q). After SFT it
 matches Qwen3.5 (6.5-7.5 facts/q). Dropping Mintaka costs 8 points on KQA and
 leaves Freebase within noise (+4 CWQ, -1 WebQSP; ±~9 at n=100): Mintaka traces
 help Wikidata-style questions even though Mintaka itself does not improve.
+
+Full epoch on mix v3 (681 steps vs 200) gives KQA 70 / WebQSP 27 / CWQ 24:
+within noise of the 200-step adapter (71 / 26 / 20). More of the same traces
+does not lift Freebase; the bottleneck is data coverage, not training length.
