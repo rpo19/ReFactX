@@ -295,3 +295,35 @@ help Wikidata-style questions even though Mintaka itself does not improve.
 Full epoch on mix v3 (681 steps vs 200) gives KQA 70 / WebQSP 27 / CWQ 24:
 within noise of the 200-step adapter (71 / 26 / 20). More of the same traces
 does not lift Freebase; the bottleneck is data coverage, not training length.
+
+## 13. WebQSP / CWQ error analysis (Qwen3-4B, mix v3 full epoch, 100 each)
+
+Metric note: `correct` is exact set match. Hits (any predicted answer in gold):
+WebQSP 55 (exact 27), CWQ 31 (exact 24). Stripping parenthetical title
+suffixes changes nothing (naming mismatch is not a factor).
+
+| category | WebQSP | CWQ |
+|---|---:|---:|
+| correct | 27 | 24 |
+| partial (subset/mixed of gold) | 28 | 7 |
+| gold never retrieved (incl. don't know) | 22 | 47 |
+| gold retrieved, wrong answer picked | 11 | 10 |
+| question entity never reached | 6 | 4 |
+| no answer (max tokens) | 6 | 6 |
+
+Causes seen in the traces:
+- Ambiguous entity: when the first subject is a shared title (`Saint Michael (m/04b83lx)`),
+  the model takes the first mid offered by the trie and never backtracks.
+  CWQ 34 such questions, 27 wrong; WebQSP 10, all wrong.
+- Junk relations: `type`, `name`, `notable for`, statistical CVTs (`trade balance`,
+  `time required to start a business`, `g.*` values) are 16-27% of retrieved facts and
+  cause the max-token cases.
+- Answer granularity (WebQSP): year instead of the event entity (1995 vs
+  1995 World Series), nationality instead of birthplace, CVT without the time
+  qualifier (team in 2012), one object instead of the whole relation (WebQSP gold
+  is usually all objects of one relation).
+- Conjunctions (CWQ): "country bordering France in WET", "film with Idi Amin that
+  Kim Richards appeared in" need enumerate-then-filter; the model takes the first
+  object (same failure as KQA counts, section 11).
+- The old gold-path traces (SFT_08B_EXPERIMENTS.md section 6) teach none of this:
+  one fact per hop, then answer.
