@@ -271,3 +271,22 @@ already retrieved (S, r) prefix, often mid-relation. After it the trained
 model mostly moves to a new fact (mix v3 Qwen3-4B: 84 new fact / 22 answer /
 25 sentinel again). Accuracy with a sentinel ~0.60 vs ~0.82 without. The
 intended use (enumerate all objects, then sentinel) appears 0-2 times per run.
+
+## 12. Qwen3-4B on Freebase (`qwen3fbwikiprops`) and SFT without Mintaka
+
+New Freebase table for the Qwen3 vocabulary (same triples and parameters as
+`qwen36fbwikiprops`). 100 questions per set, greedy, prompt_compact (KQA: v4 + inverses).
+
+| model | KQA | WebQSP | CWQ |
+|---|---:|---:|---:|
+| Qwen3.5-4B zero-shot | 56 | 27 | 29 |
+| Qwen3.5-4B mix v3 (200 steps) | 72 | 23 | 26 |
+| Qwen3-4B-2507 zero-shot | 48 | 9 | 14 |
+| Qwen3-4B mix v3 (200 steps) | 71 | 26 | 20 |
+| Qwen3-4B no-Mintaka (2,813 rows, 1 epoch, 345 steps) | 63 | 25 | 24 |
+
+Zero-shot Qwen3 under-retrieves on Freebase (WebQSP 3.1 facts/q, 100 tokens/q,
+14 answers without facts; Qwen3.5 9.9 facts/q, 415 tokens/q). After SFT it
+matches Qwen3.5 (6.5-7.5 facts/q). Dropping Mintaka costs 8 points on KQA and
+leaves Freebase within noise (+4 CWQ, -1 WebQSP; ±~9 at n=100): Mintaka traces
+help Wikidata-style questions even though Mintaka itself does not improve.
