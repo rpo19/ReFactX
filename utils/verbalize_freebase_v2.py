@@ -280,6 +280,10 @@ class Verbalizer:
                 if label_fact:
                     out.write(fmt.render(s, "name", esc(label_fact)) + "\n")
                     self.stats["facts_written"] += 1
+                # Distinct source facts can verbalize to the same line (e.g. twitter and
+                # facebook URLs that both end in the same handle); duplicates would
+                # inflate the leaf counts used by <count>.
+                written = set()
                 for predicate, obj in facts:
                     relation = rel_names.get(predicate)
                     if relation is None:
@@ -297,7 +301,12 @@ class Verbalizer:
                         o = esc(obj)
                         if not o:
                             continue
-                    out.write(fmt.render(s, relation, o) + "\n")
+                    line = fmt.render(s, relation, o)
+                    if line in written:
+                        self.stats["facts_duplicate"] += 1
+                        continue
+                    written.add(line)
+                    out.write(line + "\n")
                     self.stats["facts_written"] += 1
                 if progress_every and (n + 1) % progress_every == 0:
                     print(f"pass 2: {n + 1:,} subjects, {self.stats['facts_written']:,} facts, "

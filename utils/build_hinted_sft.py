@@ -1,0 +1,189 @@
+"""Turn teacher outputs on hinted tasks into student SFT rows.
+
+Input: ``utils/eval.py`` logs (``.out*``) produced on rows of
+:mod:`utils.hinted_tasks` with ``question_key: teacher_question`` and a hinted
+teacher prompt. A trace is kept when:
+
+* it ends with an answer block and did not hit ``max_new_tokens``;
+* it made at least one fact/count call;
+* it does not talk about the hints (``LEAK``) and has at most
+  ``--max-sentinels`` exhausted-retrieval sentinels;
+* every answer except yes/no appears among the retrieved values or count
+  results (``grounded``; ``--no-grounding`` disables it), so a teacher cannot
+  copy the hinted answer after unrelated retrievals;
+* ``qa``: the answer matches the gold answer (``utils.answer_normalization``;
+  ``--accept partial`` also keeps answers that are a correct subset, useful for
+  WebQSP/CWQ questions with many answers);
+* ``entities``: the answer is the gold entity set (names compared without a
+  trailing parenthetical, so ``Titanic (Q44578)`` matches ``Titanic``) and every
+  answered entity appears in a retrieved fact.
+
+Output rows follow the SFT format of ``logs/fam/*.jsonl``: ``prompt`` is the
+student prompt applied to the plain question (no hints), ``full_prediction`` is
+the teacher trace.
+
+Example::
+
+    python -m utils.build_hinted_sft logs/hint_kqa_qwen3_4b.out.0 \\
+        --student-prompt prompts/prompt_kqa_pro_teacher_v4_arrow.yaml \\
+        --tokenizer Qwen/Qwen3-4B-Instruct-2507 --output logs/hinted/kqa_sft.jsonl
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+import refactx
+from refactx.fact_format import SENTINEL_WORDS, get_format
+from utils.answer_normalization import fold_entity, verify_answer
+from utils.hinted_tasks import base_name
+
+FACT_BLOCK = re.compile(r"<fact>(.*?)</fact>", re.S)
+COUNT_BLOCK = re.compile(r"<count>")
+COUNT_RESULT = re.compile(r"^= *(\d+)", re.M)
+YES_NO = {"yes", "no"}
+LEAK = re.compile(r"\b(hints?|hinted|gold|correct answer|provided answer|given answer|"
+                  r"teacher|dataset|sparql|program)\b", re.I)
+
+
+def outside_facts(text):
+    return FACT_BLOCK.sub(" ", text)
+
+
+def entity_key(name):
+    return fold_entity(base_name(name)) or base_name(name)
+
+
+def grounded(prediction, trace, fmt):
+    """Every answer (except yes/no) appears among the retrieved values or count results.
+
+    With the gold answer in the prompt a teacher can copy the answer after
+    retrieving unrelated facts; this rejects those traces.
+    """
+    values = []
+    for s, _, o in fmt.find_facts(trace):
+        values += [s, o]
+    values += COUNT_RESULT.findall(trace)
+    text = " ".join(values).lower()
+    for answer in prediction:
+        a = str(answer).strip()
+        if a.lower() in YES_NO:
+            continue
+        if re.fullmatch(r"-?\d+(\.\d+)?", a):  # numbers: whole value, not a substring of 800000
+            if re.search(rf"(?<![\w.]){re.escape(a)}(?![\w.]|\.\d)", text):
+                continue
+        elif a.lower() in text:
+            continue
+        if not any(verify_answer([a], [v]).normalized_match for v in values):
+            return False
+    return True
+
+
+def check(row, fmt):
+    """Return (keep, reason)."""
+    s = row["input_sample"]
+    trace = row["full_prediction"]
+    prediction = row.get("prediction") or []
+    if row.get("reached_max_tokens"):
+        return False, "max_tokens"
+    if not row.get("answer_complete") or not prediction:
+        return False, "no_answer"
+    facts = FACT_BLOCK.findall(trace)
+    if not facts and not COUNT_BLOCK.search(trace):
+        return False, "no_tool_call"
+    if LEAK.search(outside_facts(trace)):
+        return False, "leak"
+    if "i don't know" in str(prediction[0]).lower():
+        return False, "dont_know"
+    if trace.count(SENTINEL_WORDS) > MAX_SENTINELS:
+        return False, "sentinels"
+    if REQUIRE_GROUNDED and not grounded(prediction, trace, fmt):
+        return False, "ungrounded"
+    if s["task"] == "entities":
+        if {entity_key(p) for p in prediction} != {entity_key(g) for g in s["answer"]}:
+            return False, "wrong_entities"
+        retrieved = " ".join(facts).lower()
+        if not all(str(p).lower() in retrieved for p in prediction):
+            return False, "entity_not_retrieved"
+        return True, "ok"
+    result = verify_answer(prediction, s["answer"], dataset=s["dataset"], question=s["question"])
+    if result.normalized_match or result.strict_match:
+        return True, "ok"
+    if ACCEPT == "partial" and result.partial_match:
+        return True, "ok_partial"
+    return False, "wrong_answer"
+
+
+ACCEPT = "exact"
+MAX_SENTINELS = 2
+REQUIRE_GROUNDED = True
+
+
+def main():
+    global ACCEPT, MAX_SENTINELS, REQUIRE_GROUNDED
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("logs", nargs="+")
+    parser.add_argument("--student-prompt", required=True)
+    parser.add_argument("--tokenizer", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--accept", choices=["exact", "partial"], default="exact")
+    parser.add_argument("--rejected", default=None, help="also write the rejected rows (with reason)")
+    parser.add_argument("--max-sentinels", type=int, default=2)
+    parser.add_argument("--no-grounding", action="store_true",
+                        help="do not require the answer to appear in the retrieved facts")
+    args = parser.parse_args()
+    ACCEPT, MAX_SENTINELS = args.accept, args.max_sentinels
+    REQUIRE_GROUNDED = not args.no_grounding
+
+    from transformers import AutoTokenizer
+    tokenizer = AutoTokenizer.from_pretrained(args.tokenizer)
+    student = refactx.load_prompt(args.student_prompt)
+
+    stats, seen = Counter(), set()
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    rejected = open(args.rejected, "w", encoding="utf-8") if args.rejected else None
+    with open(args.output, "w", encoding="utf-8") as out:
+        for path in args.logs:
+            with open(path, encoding="utf-8") as fh:
+                meta = json.loads(fh.readline())
+                fmt = get_format(meta.get("fact_format", "angle"))
+                for line in fh:
+                    row = json.loads(line)
+                    if "input_sample" not in row:  # final metrics line
+                        continue
+                    s = row["input_sample"]
+                    keep, reason = check(row, fmt)
+                    stats[(s["dataset"], s["task"], reason)] += 1
+                    if not keep or s["id"] in seen:
+                        if rejected is not None and not keep:
+                            rejected.write(json.dumps({"id": s["id"], "reason": reason,
+                                                       "full_prediction": row["full_prediction"]},
+                                                      ensure_ascii=False) + "\n")
+                        continue
+                    seen.add(s["id"])
+                    out.write(json.dumps(dict(
+                        id=s["id"], question=s["question"], gt_answer=s["answer"],
+                        prediction=row["prediction"], full_prediction=row["full_prediction"],
+                        prompt=refactx.apply_prompt_template(tokenizer, student, s["question"]),
+                        triples=row.get("triples", []), dataset=s["dataset"], task=s["task"],
+                        kind=f"hinted_{s['task']}", trace_source="hinted_teacher",
+                        teacher_model=meta.get("model_name"), num_beams=meta.get("num_beams"),
+                        fact_format=meta.get("fact_format", "angle"), source_log=path,
+                    ), ensure_ascii=False) + "\n")
+    if rejected is not None:
+        rejected.close()
+    totals = Counter()
+    for (d, t, reason), n in sorted(stats.items()):
+        totals[(d, t)] += n
+    for (d, t), n in sorted(totals.items()):
+        kept = sum(v for (d2, t2, r), v in stats.items() if (d2, t2) == (d, t) and r.startswith("ok"))
+        reasons = {r: v for (d2, t2, r), v in stats.items() if (d2, t2) == (d, t) and not r.startswith("ok")}
+        print(f"{d:7s} {t:8s} kept {kept}/{n}  rejected {reasons}")
+    print(f"wrote {len(seen)} rows to {args.output}")
+
+
+if __name__ == "__main__":
+    main()

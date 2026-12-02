@@ -1,0 +1,33 @@
+{
+  "output": null,
+  "log_dir": "logs",
+  "model_name": "Qwen/Qwen3-4B-Instruct-2507",
+  "model_dtype": "float16",
+  "prompt": "prompts/prompt_compact_hinted.yaml",
+  "wandb": false,
+  "unconstrained_generation": false,
+  "sentinel": true,
+  "count_pattern": "<count>",
+  "debug": false,
+  "debug_states": false,
+  "continue": true,
+  "http_rootcert": null,
+  "device": "cuda",
+  "thinking": false,
+  "num_beams": 1,
+  "batch_size": 1,
+  "n": null,
+  "generation_config": {
+    "max_new_tokens": 1024,
+    "do_sample": false
+  },
+  "dataset": "json",
+  "answer_key": "answer",
+  "experiment_name": "hint_webqsp_qwen3_4b_pilot",
+  "max_tool_calls": 12,
+  "dataset_split": "train",
+  "question_key": "teacher_question",
+  "own_beam": false,
+  "tablename": "qwen3fbwikiprops",
+  "data_files": "data/hinted/webqsp_train_pilot.jsonl"
+}

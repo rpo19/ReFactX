@@ -1,0 +1,38 @@
+{
+  "output": null,
+  "log_dir": "logs",
+  "model_name": "Qwen/Qwen3-4B-Instruct-2507",
+  "model_dtype": "float16",
+  "prompt": "prompts/prompt_kqa_pro_teacher_v4_arrow_hinted.yaml",
+  "wandb": false,
+  "unconstrained_generation": false,
+  "sentinel": true,
+  "count_pattern": "<count>",
+  "debug": false,
+  "debug_states": false,
+  "continue": true,
+  "http_rootcert": null,
+  "device": "cuda",
+  "thinking": false,
+  "num_beams": 1,
+  "batch_size": 1,
+  "n": null,
+  "generation_config": {
+    "max_new_tokens": 1024,
+    "do_sample": false
+  },
+  "dataset": "json",
+  "answer_key": "answer",
+  "experiment_name": "hint_kqa_qwen3_4b_pilot",
+  "max_tool_calls": 8,
+  "dataset_split": "train",
+  "question_key": "teacher_question",
+  "own_beam": false,
+  "index_path": "/workspace/data/kqa_pro/kqapro_qwen3_4b_2507_arrow.pkl",
+  "index_rules": {
+    "triples": "/workspace/data/kqa_pro/arrow/kqa_pro_triples_arrow.txt.gz",
+    "rules": "configs/rules/kqa_inverse.yaml"
+  },
+  "fact_format": "arrow",
+  "data_files": "data/hinted/kqa_train_pilot.jsonl"
+}
