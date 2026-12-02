@@ -253,7 +253,8 @@ def main(config_path, flush_output, no_cuda):
         # Derived relations (e.g. inverses) applied in memory; see refactx/rules.py.
         from refactx.rules import build_rules_index
         rules_cfg = cfg["index_rules"]
-        index = build_rules_index(index, rules_cfg["triples"], rules_cfg["rules"], tokenizer)
+        index = build_rules_index(index, rules_cfg["triples"], rules_cfg["rules"], tokenizer,
+                                  fact_format=cfg.get("fact_format", "angle"))
 
     if tokenizer.pad_token is None:
         # e.g. Llama 3: no pad token; padding is only used for batching.
@@ -367,6 +368,7 @@ def main(config_path, flush_output, no_cuda):
                 eot=cfg.get('fact_eot', '</fact>\n'),
                 avoid_duplicates=cfg.get('avoid_duplicates', True),
                 max_tool_calls=cfg.get('max_tool_calls'),
+                fact_format=cfg.get('fact_format', 'angle'),
             )
             constrained_processor = logits_processor_list[0]
 

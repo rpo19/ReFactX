@@ -15,6 +15,9 @@ Rule file (YAML)::
       exclude: ["instance of"]   # never invert these
       names: {}                  # per-relation name overrides, e.g. {"instance of": "has instance"}
 
+With ``fact_format: arrow`` the inverse reuses the relation name
+(``O <- r <- S .``) and ``name``/``names`` are ignored.
+
 Low average fan-in selects identifying relations (websites, ISNI, codes,
 titles, populations): starting from the value reaches one subject or a few.
 Statement nodes (``<S | r | O> <q> <v>``) are never inverted.
@@ -30,9 +33,8 @@ import re
 
 import yaml
 
+from refactx.fact_format import get_format
 from refactx.index import DictIndex, EmptyIndexException, Index, TripleNotFoundException
-
-TRIPLE = re.compile(r"^<(.*)> <(.*)> <(.*)> \.$")
 
 
 class UnionIndex(Index):
@@ -86,12 +88,12 @@ def _open(path):
     return gzip.open(path, "rt", encoding="utf-8") if str(path).endswith(".gz") else open(path, encoding="utf-8")
 
 
-def _read_triples(path):
+def _read_triples(path, fmt):
     with _open(path) as fh:
         for line in fh:
-            m = TRIPLE.match(line.strip())
-            if m:
-                yield m.groups()
+            parsed = fmt.parse(line)
+            if parsed and not parsed[3]:
+                yield parsed[:3]
 
 
 def load_rules(path):
@@ -99,12 +101,13 @@ def load_rules(path):
         return yaml.safe_load(fh) or {}
 
 
-def select_inverse(triples, rule):
+def select_inverse(triples, rule, fmt=None):
     """Return {relation: inverse name} for the relations the rule inverts."""
+    fmt = get_format(fmt)
     facts = collections.Counter()
     objects = collections.defaultdict(set)
     for s, r, o in triples:
-        if " | " in s:
+        if fmt.is_statement(s):
             continue
         facts[r] += 1
         objects[r].add(o)
@@ -121,32 +124,35 @@ def select_inverse(triples, rule):
     return chosen
 
 
-def derive_inverse(triples, chosen, existing):
+def derive_inverse(triples, chosen, existing, fmt=None):
     """Inverse lines for the chosen relations, skipping lines already in the KB."""
+    fmt = get_format(fmt)
     out = []
     for s, r, o in triples:
         name = chosen.get(r)
-        if name is None or " | " in s:
+        if name is None or fmt.is_statement(s):
             continue
-        line = f"<{o}> <{name}> <{s}> ."
+        line = fmt.render_inverse(s, r, o, name)
         if line not in existing:
             out.append(line)
     return sorted(set(out))
 
 
-def build_rules_index(base_index, triples_path, rules_path, tokenizer, prefix=" ", verbose=True):
+def build_rules_index(base_index, triples_path, rules_path, tokenizer, prefix=" ", verbose=True,
+                      fact_format="angle"):
     """Wrap ``base_index`` with the relations derived by ``rules_path``.
 
     ``triples_path`` is the verbalized triple file the base index was built
-    from (``.txt`` or ``.txt.gz``, one ``<S> <r> <O> .`` per line).
+    from (``.txt`` or ``.txt.gz``, one fact per line in ``fact_format``).
     """
+    fmt = get_format(fact_format)
     rules = load_rules(rules_path)
-    triples = list(_read_triples(triples_path))
+    triples = list(_read_triples(triples_path, fmt))
     views = []
     if "inverse" in rules:
-        chosen = select_inverse(triples, rules["inverse"])
-        existing = {f"<{s}> <{r}> <{o}> ." for s, r, o in triples}
-        lines = derive_inverse(triples, chosen, existing)
+        chosen = select_inverse(triples, rules["inverse"], fmt)
+        existing = {fmt.render(s, r, o) for s, r, o in triples}
+        lines = derive_inverse(triples, chosen, existing, fmt)
         if verbose:
             print(f"rules: {len(chosen)} inverse relations, {len(lines):,} derived facts (in memory)")
         view = DictIndex()

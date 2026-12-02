@@ -1,5 +1,6 @@
 from transformers import LogitsProcessorList
 from refactx.index import DictIndex, Index
+from refactx.fact_format import get_format
 from transformers.generation.logits_process import LogitsProcessor
 from transformers import ProcessorMixin
 import torch
@@ -69,15 +70,18 @@ class PatternConstrainedGeneration:
 # ---------------------------------------------------------------------------
 
 class FactGeneration(PatternConstrainedGeneration):
-    """Generates ``<Subject> <Relation> <Object> .`` triples guided by a KB trie."""
+    """Generates facts guided by a KB trie, in the ``fact_format`` surface form
+    (``<S> <r> <O> .`` or ``S -> r -> O .``, see :mod:`refactx.fact_format`)."""
 
     def __init__(self, state, tokenizer, start_idx,
-                 index, sentinel=True, sentinel_text='no further records>',
-                 avoid_duplicates=True, eot='\n'):
+                 index, sentinel=True, sentinel_text=None,
+                 avoid_duplicates=True, eot='\n', fact_format='angle'):
         super().__init__(state, tokenizer, start_idx)
         self.index = index
         self.sentinel = sentinel
-        self.sentinel_text = sentinel_text
+        self.fact_format = get_format(fact_format)
+        self.sentinel_text = sentinel_text or self.fact_format.sentinel_object
+        self.sentinel_prefix_text = self.fact_format.sentinel_prefix
         self.avoid_duplicates = avoid_duplicates
 
         self.eot_tokens = []
@@ -184,9 +188,9 @@ class FactGeneration(PatternConstrainedGeneration):
             return True, True
         decoded = (self.tokenizer or self.state.tokenizer).decode(sequence)
         if not self._at_or_past_object:
-            self._at_or_past_object = decoded.count('>') >= 2
+            self._at_or_past_object = self.fact_format.structure(decoded)[0] >= 2
         if not self._in_object:
-            self._in_object = decoded.count('> <') >= 2
+            self._in_object = self.fact_format.in_object(decoded)
         return self._at_or_past_object, self._in_object
 
     def constrain(self, sequence, mask, mask_idx):
@@ -248,7 +252,7 @@ class FactGeneration(PatternConstrainedGeneration):
             else:
                 self._begin_sentinel(
                     mask, mask_idx, sequence=sequence,
-                    sentinel_text=' <no further records> .')
+                    sentinel_text=self.sentinel_prefix_text)
             return
 
         # Compute *live* (remaining > 0) and *exhausted* (remaining == 0)
@@ -309,7 +313,7 @@ class FactGeneration(PatternConstrainedGeneration):
             else:
                 self._begin_sentinel(
                     mask, mask_idx, sequence=sequence,
-                    sentinel_text=' <no further records> .')
+                    sentinel_text=self.sentinel_prefix_text)
 
 
 # ---------------------------------------------------------------------------
@@ -346,9 +350,18 @@ class CountBranchesGeneration(PatternConstrainedGeneration):
     MODE_COLLECTING = 0
     MODE_EMITTING = 1
 
-    def __init__(self, state, tokenizer, start_idx, kb_index, delimiter="\n", eot="</count>\n"):
+    def __init__(self, state, tokenizer, start_idx, kb_index, delimiter="\n", eot="</count>\n",
+                 fact_format='angle'):
         super().__init__(state, tokenizer, start_idx)
         self.kb_index = kb_index
+        self.fact_format = get_format(fact_format)
+        # Arrow format: ``<count> S -> r`` + newline.  The closing separator is
+        # appended by the tool (``S -> r ->``), so the model never has to emit
+        # `` ->\n`` (one merged token in Qwen3) and relation prefixes such as
+        # ``film`` vs ``film performance`` are counted separately.
+        self.separator_ids = {
+            self._encode(sep)[0]: sep for sep in self.fact_format.separators}
+        self.subject_separator = None
         self.mode = self.MODE_COLLECTING
         self.prefix_tokens: list[int] = []
         self.count_tokens: list[int] = []
@@ -402,7 +415,10 @@ class CountBranchesGeneration(PatternConstrainedGeneration):
 
     def _finish_collecting(self, mask, mask_idx):
         self.state.tool_calls += 1
-        count = self._count_at_prefix(self.prefix_tokens)
+        prefix = list(self.prefix_tokens)
+        if self.subject_separator is not None:
+            prefix.append(self.subject_separator)
+        count = self._count_at_prefix(prefix)
         prefix_text = self._decode(self.prefix_tokens).strip()
         self.calls.append((prefix_text, count))
         if self.state.on_count_generated is not None:
@@ -430,6 +446,9 @@ class CountBranchesGeneration(PatternConstrainedGeneration):
             # the object, which degenerates to counting the single terminator
             # leaf.  Once the boundary is reached, force the delimiter and do
             # not offer any object tokens.
+            if self.separator_ids:
+                self._constrain_arrow(mask, mask_idx, last_token)
+                return
             groups, inside_group = _count_completed_angle_groups(
                 self._decode(self.prefix_tokens))
             if groups >= 2 and not inside_group:
@@ -451,6 +470,27 @@ class CountBranchesGeneration(PatternConstrainedGeneration):
 
         elif self.mode == self.MODE_EMITTING:
             self._emit_count(mask, mask_idx)
+
+    def _constrain_arrow(self, mask, mask_idx, last_token):
+        """Collecting step for the arrow format (``<count> S -> r`` + newline)."""
+        if (self.subject_separator is None and last_token in self.separator_ids
+                and self.fact_format.structure(self._decode(self.prefix_tokens))[0] == 1):
+            self.subject_separator = last_token
+        try:
+            possible, _ = self.kb_index.next_tokens(self.prefix_tokens, state=self.state)
+        except Exception:
+            possible = {}
+        possible = [t for t in possible if isinstance(t, int) and 0 <= t < mask.shape[-1]]
+        if self.subject_separator is not None:
+            # Inside the relation: the separator closes it, so offer the
+            # delimiter instead of the separator itself.
+            if self.subject_separator in possible:
+                possible = [t for t in possible if t != self.subject_separator]
+                mask[mask_idx, self.delimiter_token] = 0
+        if possible:
+            mask[mask_idx, possible] = 0
+        else:
+            mask[mask_idx, self.delimiter_token] = 0
 
     def _emit_count(self, mask, mask_idx):
         if self.count_tokens:
@@ -1142,7 +1182,8 @@ def make_pattern_configs(index, sentinel=True, fact_pattern='<fact>',
     fact_config['sentinel'] = sentinel
     return [
         PatternConfig(fact_pattern, FactGeneration, fact_config),
-        PatternConfig(count_pattern, CountBranchesGeneration, {'kb_index': index}),
+        PatternConfig(count_pattern, CountBranchesGeneration,
+                      {'kb_index': index, 'fact_format': kwargs.get('fact_format', 'angle')}),
     ]
 
 
@@ -1227,7 +1268,7 @@ def get_constrained_logits_processor(tokenizer, index, num_beams=1, num_batches=
 
     constrained_processor.add_pattern(
         count_pattern, CountBranchesGeneration,
-        kb_index=index)
+        kb_index=index, fact_format=kwargs.get('fact_format', 'angle'))
 
     if return_list:
         logits_processor_list = LogitsProcessorList([
