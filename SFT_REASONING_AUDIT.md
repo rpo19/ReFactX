@@ -389,3 +389,20 @@ Proposed formats (to test in this order):
    first words of each description, if 1-2 are not enough.
 Evaluation: entity accuracy (tagged subject == gold link) and the section 13
 "ambiguous first entity" error count, before/after.
+
+## 15. Qwen3-4B on 2Wiki with the Qwen3 Wikidata index
+
+The Wikidata index for the Qwen3 vocabulary (table `qwen3`, about 233M rows, 100 GB, built from the same Wikidata facts file as `qwen36`) is complete. 2Wiki validation, the same 100 seed-42 questions as before, `prompt_compact`, greedy decoding:
+
+| run | correct | don't know |
+|---|---:|---:|
+| Qwen3-4B zero-shot | 39 | 24 |
+| Qwen3-4B mix v3, 200 steps | 62 | 5 |
+| Qwen3-4B mix v3, full epoch | 60 | 6 |
+| Qwen3-4B no-Mintaka, 1 epoch | 64 | 6 |
+| Qwen3.5-4B zero-shot (reference) | 51 | – |
+| Qwen3.5-4B mix v3, 200 steps (reference) | 62 | 7 |
+
+As on Freebase, zero-shot Qwen3 is weaker than Qwen3.5 (it answers "don't know" often), but after SFT the two families are on par. Removing Mintaka from the mix does not hurt 2Wiki.
+
+Configs: `configs/q3_2wiki_qwen3_4b_*.json`. Script: `scripts/run_qwen3_2wiki.sh`.
