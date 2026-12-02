@@ -586,8 +586,9 @@ class DictIndex(Index):
                 for childtree in tree[1][cursor].values():
                     numleaves += self.count_leaves(childtree)
                 break
-        if numleaves == 0 and len(tree[1]) > 0:
-            # no dict found
+        if numleaves == 0 and (len(tree[1]) > 0 or tree[0] > 0):
+            # no dict found: a leaf. Its sequence can be empty when two facts
+            # diverge at their last token (arrow format: "X ." vs "X og Y .").
             numleaves = 1
         if numleaves != tree[0]:
             msg = f'WrongNumleaves: tree {tree[0]} != count {numleaves}'

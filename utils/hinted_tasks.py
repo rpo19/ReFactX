@@ -75,6 +75,17 @@ def base_name(name):
     return PAREN.sub("", str(name)).strip().lower()
 
 
+def _words(text):
+    return re.findall(r"[^\W_]+", str(text).lower())
+
+
+def mentioned(entity, question):
+    """At least half of the entity's words (ignoring 1-2 letter ones) occur in the question."""
+    words = [w for w in _words(base_name(entity) or entity) if len(w) > 2] or _words(entity)
+    q = set(_words(question))
+    return bool(words) and sum(w in q for w in words) * 2 >= len(words)
+
+
 def render_hints(answer, entities=None, steps=None, extra=None):
     lines = []
     shown = answer[:SHOW_ANSWERS]
@@ -268,7 +279,10 @@ def rog_rows(args, tasks):
     for i in _order(len(data), args):
         s = data[i]
         answer = list(s["answer"])
-        entities = [e for e in s["q_entity"] if not re.match(r"^[mg]\.", e)]
+        # RoG q_entity also lists constraint types ("Country") that the question
+        # does not name; keep the entities mentioned in the question.
+        entities = [e for e in s["q_entity"]
+                    if not re.match(r"^[mg]\.", e) and mentioned(e, s["question"])]
         parse = parses.get(s["id"])
         if parse:
             steps = webqsp_steps(parse)
