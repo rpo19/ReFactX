@@ -406,3 +406,14 @@ The Wikidata index for the Qwen3 vocabulary (table `qwen3`, about 233M rows, 100
 As on Freebase, zero-shot Qwen3 is weaker than Qwen3.5 (it answers "don't know" often), but after SFT the two families are on par. Removing Mintaka from the mix does not hurt 2Wiki.
 
 Configs: `configs/q3_2wiki_qwen3_4b_*.json`. Script: `scripts/run_qwen3_2wiki.sh`.
+
+## 16. Freebase index clean-up: statistics
+
+One pass over `ReFactX_freebase_facts.bz2` (`utils/kb_stats.py`, 48 min) plus the raw FastRDFStore dump.
+
+- 921M facts, 80.4M subjects: 4.4M plain Wikipedia titles (153M facts), 46.7M `label (m/id)` (646M facts), 29.3M bare `m/id` (122M facts).
+- About 55% of the facts (504M) come from Freebase meta and infrastructure properties: `type` (224M), `topic equivalent webpage` (60M), `name` (51M), `notable for` (31M, always pointing to an unnamed `g.` id), `prominent type` (31M), `authority.*` external ids (MusicBrainz, IMDb, Discogs, …, about 42M), `en` keys (6M), `type.content*`, `common.document`, `common.webpage`, `freebase.valuenotation`/`object_hints`, `common.image`, `common.licensed_object`.
+- Nameless subjects (sample of 400): most are CVT/mediator nodes (`film.performance`, `music.track_contribution`, `education.education`, `award_nomination`, `place_lived`, `employment_tenure`, …) and must be kept; they are on many gold paths (`utils/gold_relation_usage.py`). The rest are infrastructure (`common.document` text blobs, `common.webpage`, `type.content`, `common.resource`).
+- Notable types: 30.6M entities have one, 591 have two (e.g. Canonical Version + Musical Recording, Musical Artist + Musician). There are 1,447 distinct notable types, with readable names (Musical Recording 10.8M, ISBN 2.7M, Book 1.9M, TV Episode 1.4M, …).
+- Richard Nixon: notable type `US President`; his 35+ `type` facts include `music.artist`, `film.actor`, `book.author` and many `base.*`/`user.*` types.
+- Verbalization bug: names containing `>` break the `<S> <r> <O> .` format (251 relation names in the stats are fragments of such names).
