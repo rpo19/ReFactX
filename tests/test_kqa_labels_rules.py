@@ -23,6 +23,13 @@ def test_descriptive_labels_disambiguate_homonyms():
     assert names["Q4"] == "Unique"
     assert names["Q5"] == "Twin (Q5)" and names["Q6"] == "Twin (Q6)"  # nothing else separates them
     assert display_names(kb, "qid")[0]["Q3"] == "Carrie (Q3)"
+    # dominant sense keeps the bare name (Q1 has 1 fact + type, Q3 only a type)
+    prim, _ = display_names(kb, "descriptive", primary_ratio=1.5)
+    assert prim["Q3"] == "Carrie (written work)" and prim["Q4"] == "Unique"
+    assert prim["Q5"] == "Twin (Q5)"  # tie: no primary
+    kb["entities"]["Q1"]["attributes"] *= 4
+    prim, _ = display_names(kb, "descriptive", primary_ratio=1.5)
+    assert prim["Q1"] == "Carrie" and prim["Q2"] == "Carrie (film)"
 
 
 def test_name_literals_do_not_shadow_entities():

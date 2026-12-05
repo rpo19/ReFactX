@@ -88,19 +88,31 @@ def _descriptive_suffixes(qid: str, info: dict, kb: dict, is_concept: bool) -> l
     return out
 
 
-def display_names(kb: dict, label_style: str = "qid") -> tuple[dict[str, str], dict]:
+def _degree(info: dict) -> int:
+    return (len(info.get("attributes", [])) + len(info.get("relations", []))
+            + len(info.get("instanceOf", [])))
+
+
+def display_names(kb: dict, label_style: str = "qid",
+                  primary_ratio: float | None = None) -> tuple[dict[str, str], dict]:
     """Display names; homonyms get a suffix.
 
     ``qid``: ``Name (Q123)``.  ``descriptive``: ``Name (type)``, then
     ``Name (year type)`` / ``Name (born year)``, falling back to the QID only
     when those still collide.  QID suffixes are unpredictable for the model
     (the trie forces every digit), descriptive ones are not.
+
+    ``primary_ratio`` (descriptive only): as on Wikipedia, the dominant sense
+    keeps the bare name when it has at least this many times the facts of the
+    next homonym.  Otherwise the model, which wants to close after the name,
+    is forced into a suffix it cannot anticipate.
     """
-    names, concept = {}, {}
+    names, concept, degree = {}, {}, {}
     for section in ("concepts", "entities"):
         for qid, info in kb[section].items():
             names[qid] = clean_text(info.get("name", "")) or qid
             concept[qid] = section == "concepts"
+            degree[qid] = _degree(info)
     counts = Counter(names.values())
     if label_style == "qid":
         display = {
@@ -110,6 +122,15 @@ def display_names(kb: dict, label_style: str = "qid") -> tuple[dict[str, str], d
     else:
         display = {qid: name for qid, name in names.items() if counts[name] == 1}
         pending = {qid: name for qid, name in names.items() if counts[name] > 1}
+        if primary_ratio:
+            groups: dict[str, list[str]] = {}
+            for qid, name in pending.items():
+                groups.setdefault(name, []).append(qid)
+            for name, qids in groups.items():
+                qids.sort(key=lambda q: degree[q], reverse=True)
+                if degree[qids[0]] >= primary_ratio * max(degree[qids[1]], 1):
+                    display[qids[0]] = name
+                    del pending[qids[0]]
         options = {
             qid: _descriptive_suffixes(qid, kb["concepts" if concept[qid] else "entities"][qid],
                                        kb, concept[qid])
@@ -297,13 +318,20 @@ def write_split(source: Path, destination: Path, split: str) -> int:
     show_default=True,
     help="Homonym suffix: 'Name (Q123)' or 'Name (film)' / 'Name (2007 film)' / 'Name (born 1961)'.",
 )
+@click.option(
+    "--primary-ratio",
+    type=float,
+    default=None,
+    help="Descriptive labels: the dominant homonym (>= this many times the facts of "
+         "the next one) keeps the bare name.",
+)
 def main(data_dir: Path, out_dir: Path | None, triples_name: str,
          include_qualifiers: bool, qualifier_format: str, write_splits: bool,
-         label_style: str):
+         label_style: str, primary_ratio: float | None):
     out_dir = out_dir or data_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     kb = json.loads((data_dir / "kb.json").read_text(encoding="utf-8"))
-    names, collisions = display_names(kb, label_style)
+    names, collisions = display_names(kb, label_style, primary_ratio)
 
     kinds = Counter()
     triples = set(iter_triples(kb, names, include_qualifiers, kinds, qualifier_format))
@@ -328,6 +356,7 @@ def main(data_dir: Path, out_dir: Path | None, triples_name: str,
         "include_qualifiers": include_qualifiers,
         "qualifier_format": qualifier_format,
         "label_style": label_style,
+        "primary_ratio": primary_ratio,
         "splits": split_counts,
         **collisions,
     }
