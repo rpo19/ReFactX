@@ -14,6 +14,10 @@ Rule file (YAML)::
       include: []                # always invert these
       exclude: ["instance of"]   # never invert these
       names: {}                  # per-relation name overrides, e.g. {"instance of": "has instance"}
+      skip_name_literals: false  # drop <v> <is r of> <S> when r is name-like (its object is
+                                 # often the subject's own name) and v is also an entity
+                                 # name: the literal would shadow the entity
+                                 # (<Carrie> <is title of> ... next to <Carrie (1976 film)>)
 
 With ``fact_format: arrow`` the inverse reuses the relation name
 (``O <- r <- S .``) and ``name``/``names`` are ignored.
@@ -124,13 +128,38 @@ def select_inverse(triples, rule, fmt=None):
     return chosen
 
 
-def derive_inverse(triples, chosen, existing, fmt=None):
+_SUFFIX = re.compile(r" \([^()]*\)$")
+
+
+def name_literal_shadows(triples, fmt=None, min_self_ratio=0.2):
+    """(name-like relations, entity names incl. names without their homonym suffix).
+
+    A relation is name-like (title, name in native language, official name, ...)
+    when often enough its object is the subject's own name.
+    """
+    fmt = get_format(fmt)
+    subjects = {s for s, _, _ in triples if not fmt.is_statement(s)}
+    names = subjects | {_SUFFIX.sub("", s) for s in subjects}
+    facts, own = collections.Counter(), collections.Counter()
+    for s, r, o in triples:
+        if fmt.is_statement(s):
+            continue
+        facts[r] += 1
+        own[r] += _SUFFIX.sub("", s) == o
+    name_rels = {r for r, n in facts.items() if own[r] / n > min_self_ratio}
+    return name_rels, names
+
+
+def derive_inverse(triples, chosen, existing, fmt=None, skip_name_literals=False):
     """Inverse lines for the chosen relations, skipping lines already in the KB."""
     fmt = get_format(fmt)
     out = []
+    literal_rels, names = name_literal_shadows(triples, fmt) if skip_name_literals else (set(), set())
     for s, r, o in triples:
         name = chosen.get(r)
         if name is None or fmt.is_statement(s):
+            continue
+        if r in literal_rels and o in names:
             continue
         line = fmt.render_inverse(s, r, o, name)
         if line not in existing:
@@ -152,7 +181,8 @@ def build_rules_index(base_index, triples_path, rules_path, tokenizer, prefix=" 
     if "inverse" in rules:
         chosen = select_inverse(triples, rules["inverse"], fmt)
         existing = {fmt.render(s, r, o) for s, r, o in triples}
-        lines = derive_inverse(triples, chosen, existing, fmt)
+        lines = derive_inverse(triples, chosen, existing, fmt,
+                               skip_name_literals=bool(rules["inverse"].get("skip_name_literals")))
         if verbose:
             print(f"rules: {len(chosen)} inverse relations, {len(lines):,} derived facts (in memory)")
         view = DictIndex()

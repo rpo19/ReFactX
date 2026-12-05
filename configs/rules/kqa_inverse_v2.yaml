@@ -1,0 +1,33 @@
+# Inverse relations for KQA Pro, v2 (see refactx/rules.py).
+# Differences from kqa_inverse.yaml, from the trie-mass diagnostics (utils/trie_mass*.py):
+# - natural names for relations that end in a preposition (no "is based on of");
+# - no inverse from a literal that is also an entity name (<Carrie> <is title of> ...),
+#   which shadowed the entity and forced the model into title/name relations.
+inverse:
+  name: "is {relation} of"
+  max_avg_fanin: 2.0
+  min_facts: 20
+  include: []
+  exclude: ["instance of"]
+  skip_name_literals: true
+  names:
+    based on: "is basis of"
+    capital of: "has capital"
+    coextensive with: "coextensive with"
+    different from: "different from"
+    drafted by: "drafted"
+    external data available at: "is external data source of"
+    followed by: "follows"
+    founded by: "founded"
+    lyrics by: "wrote lyrics of"
+    named after: "is namesake of"
+    opposite of: "opposite of"
+    owner of: "owned by"
+    practiced by: "practices"
+    replaced by: "replaces"
+    student of: "has student"
+    has part: "is part of"
+    contains administrative territorial entity: "is located in administrative territorial entity"
+    located at street address: "is street address of"
+    located at street address (DEPRECATED): "is street address (DEPRECATED) of"
+    located on terrain feature: "is terrain feature of"

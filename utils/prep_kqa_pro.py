@@ -54,16 +54,82 @@ def value_to_string(value: dict) -> str | None:
     return clean_text(raw) or None
 
 
-def display_names(kb: dict) -> tuple[dict[str, str], dict]:
-    names = {}
+YEAR_KEYS = ("date of birth", "publication date", "inception", "date of first performance",
+             "start time", "official opening date", "point in time", "date of official opening")
+
+
+def _year(info: dict) -> str | None:
+    for key in YEAR_KEYS:
+        for attr in info.get("attributes", []):
+            if attr.get("key") == key:
+                value = attr.get("value", {})
+                if value.get("type") in ("date", "year"):
+                    return str(value.get("value"))[:4]
+    return None
+
+
+def _descriptive_suffixes(qid: str, info: dict, kb: dict, is_concept: bool) -> list[str]:
+    """Wikipedia-style disambiguators, most natural first: (film), (2007 film), (born 1961)."""
+    if is_concept:
+        return ["class"]
+    types = [clean_text(kb["concepts"][t]["name"]) for t in info.get("instanceOf", [])
+             if t in kb["concepts"]]
+    typ = min(types, key=len) if types else None
+    year = _year(info)
+    out = []
+    if typ == "human":
+        if year:
+            out.append(f"born {year}")
+    else:
+        if typ:
+            out.append(typ)
+        if typ and year:
+            out.append(f"{year} {typ}")
+    return out
+
+
+def display_names(kb: dict, label_style: str = "qid") -> tuple[dict[str, str], dict]:
+    """Display names; homonyms get a suffix.
+
+    ``qid``: ``Name (Q123)``.  ``descriptive``: ``Name (type)``, then
+    ``Name (year type)`` / ``Name (born year)``, falling back to the QID only
+    when those still collide.  QID suffixes are unpredictable for the model
+    (the trie forces every digit), descriptive ones are not.
+    """
+    names, concept = {}, {}
     for section in ("concepts", "entities"):
         for qid, info in kb[section].items():
             names[qid] = clean_text(info.get("name", "")) or qid
+            concept[qid] = section == "concepts"
     counts = Counter(names.values())
-    display = {
-        qid: (f"{name} ({qid})" if counts[name] > 1 else name)
-        for qid, name in names.items()
-    }
+    if label_style == "qid":
+        display = {
+            qid: (f"{name} ({qid})" if counts[name] > 1 else name)
+            for qid, name in names.items()
+        }
+    else:
+        display = {qid: name for qid, name in names.items() if counts[name] == 1}
+        pending = {qid: name for qid, name in names.items() if counts[name] > 1}
+        options = {
+            qid: _descriptive_suffixes(qid, kb["concepts" if concept[qid] else "entities"][qid],
+                                       kb, concept[qid])
+            for qid in pending
+        }
+        level = 0
+        while pending and level < 3:
+            proposal = {}
+            for qid, name in pending.items():
+                opts = options[qid]
+                proposal[qid] = f"{name} ({opts[level]})" if level < len(opts) else None
+            taken = Counter(display.values())
+            pcount = Counter(v for v in proposal.values() if v)
+            for qid, label in list(proposal.items()):
+                if label and pcount[label] == 1 and taken[label] == 0:
+                    display[qid] = label
+                    del pending[qid]
+            level += 1
+        for qid, name in pending.items():
+            display[qid] = f"{name} ({qid})"
     collisions = {
         "duplicate_names": sum(1 for count in counts.values() if count > 1),
         "max_duplicate_count": max(counts.values()) if counts else 0,
@@ -224,12 +290,20 @@ def write_split(source: Path, destination: Path, split: str) -> int:
     show_default=True,
     help="Convert train/val/test to JSONL for utils/eval.py.",
 )
+@click.option(
+    "--label-style",
+    type=click.Choice(["qid", "descriptive"]),
+    default="qid",
+    show_default=True,
+    help="Homonym suffix: 'Name (Q123)' or 'Name (film)' / 'Name (2007 film)' / 'Name (born 1961)'.",
+)
 def main(data_dir: Path, out_dir: Path | None, triples_name: str,
-         include_qualifiers: bool, qualifier_format: str, write_splits: bool):
+         include_qualifiers: bool, qualifier_format: str, write_splits: bool,
+         label_style: str):
     out_dir = out_dir or data_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     kb = json.loads((data_dir / "kb.json").read_text(encoding="utf-8"))
-    names, collisions = display_names(kb)
+    names, collisions = display_names(kb, label_style)
 
     kinds = Counter()
     triples = set(iter_triples(kb, names, include_qualifiers, kinds, qualifier_format))
@@ -253,6 +327,7 @@ def main(data_dir: Path, out_dir: Path | None, triples_name: str,
         "triples_by_kind": dict(kinds),
         "include_qualifiers": include_qualifiers,
         "qualifier_format": qualifier_format,
+        "label_style": label_style,
         "splits": split_counts,
         **collisions,
     }
