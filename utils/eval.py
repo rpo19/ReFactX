@@ -371,6 +371,17 @@ def main(config_path, flush_output, no_cuda):
                 fact_format=cfg.get('fact_format', 'angle'),
             )
             constrained_processor = logits_processor_list[0]
+            if cfg.get("entity_lookup"):
+                # <ent> Name -> list of KB entities with that name (refactx/entities.py)
+                from refactx.entities import (EntityLookupGeneration, Neo4jEntityLookup,
+                                              build_name_index)
+                el = dict(cfg["entity_lookup"])
+                pattern = el.pop("pattern", "<ent>")
+                lookup = Neo4jEntityLookup(**el)
+                name_index = build_name_index(lookup.names(), tokenizer)
+                constrained_processor.add_pattern(pattern, EntityLookupGeneration,
+                                                  name_index=name_index, lookup=lookup)
+                print(f"Entity lookup {pattern}: {el}")
 
         def collate_fn(batch):
             return {key: [d[key] for d in batch] for key in batch[0]}
