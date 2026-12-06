@@ -446,6 +446,9 @@ class CountBranchesGeneration(PatternConstrainedGeneration):
             # the object, which degenerates to counting the single terminator
             # leaf.  Once the boundary is reached, force the delimiter and do
             # not offer any object tokens.
+            if self.fact_format.name == "dash":
+                self._constrain_dash(mask, mask_idx)
+                return
             if self.separator_ids:
                 self._constrain_arrow(mask, mask_idx, last_token)
                 return
@@ -470,6 +473,25 @@ class CountBranchesGeneration(PatternConstrainedGeneration):
 
         elif self.mode == self.MODE_EMITTING:
             self._emit_count(mask, mask_idx)
+
+    def _constrain_dash(self, mask, mask_idx):
+        """Collecting step for the dash format (``<count> S - r ->`` + newline).
+
+        The model writes the direction itself; after it only the newline is
+        allowed, and the count is taken at ``S - r ->`` (or ``<-``).
+        """
+        if self.fact_format.structure(self._decode(self.prefix_tokens))[0] >= 2:
+            mask[mask_idx, self.delimiter_token] = 0
+            return
+        try:
+            possible, _ = self.kb_index.next_tokens(self.prefix_tokens, state=self.state)
+        except Exception:
+            possible = {}
+        possible = [t for t in possible if isinstance(t, int) and 0 <= t < mask.shape[-1]]
+        if possible:
+            mask[mask_idx, possible] = 0
+        else:
+            mask[mask_idx, self.delimiter_token] = 0
 
     def _constrain_arrow(self, mask, mask_idx, last_token):
         """Collecting step for the arrow format (``<count> S -> r`` + newline)."""

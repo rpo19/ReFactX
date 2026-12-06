@@ -1,4 +1,4 @@
-"""Convert a verbalized KB dump from the angle to the arrow fact format.
+"""Convert a verbalized KB dump from the angle to the arrow (or dash) fact format.
 
     <S> <r> <O> .                  ->  S -> r -> O .
     <S | r | O> <q> <v> .          ->  (S -> r -> O) -> q -> v .
@@ -63,6 +63,7 @@ def main():
     parser.add_argument("source")
     parser.add_argument("output")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--format", choices=["arrow", "dash"], default="arrow")
     parser.add_argument("--no-statements", action="store_true",
                         help="the dump has no statement nodes (Wikidata): keep ' | ' inside names")
     args = parser.parse_args()
@@ -73,7 +74,7 @@ def main():
         for i, line in enumerate(src):
             if args.limit and i >= args.limit:
                 break
-            out = convert_line(line, statements=not args.no_statements)
+            out = convert_line(line, get_format(args.format), statements=not args.no_statements)
             if out is None:
                 skipped += 1
                 continue

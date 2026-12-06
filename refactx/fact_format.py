@@ -1,6 +1,6 @@
 """Surface formats for KB facts.
 
-Two formats are supported; every component that writes, parses or decodes
+Three formats are supported (``dash``: see :class:`DashFormat`); every component that writes, parses or decodes
 facts goes through :func:`get_format` so the format is a single config switch.
 
 ``angle`` (original)::
@@ -160,6 +160,84 @@ class ArrowFormat:
         return self.structure(text)[0] >= 2
 
 
+class DashFormat(ArrowFormat):
+    """``S - r -> O .`` and, for the inverse view, ``O - r <- S .``
+
+    The subject-relation link is undirected; the direction is chosen after
+    the relation.  So ``S - r`` is one trie prefix whether the model then
+    reads the relation forwards (``->``) or backwards (``<-``): the model
+    names the entity and the relation first and only then commits to a
+    direction, and no ``is r of`` inverse names are needed.
+    ``" -"``, ``" ->"`` and ``" <-"`` are single Qwen3 tokens.
+    """
+    name = "dash"
+    LINK = " -"
+    separators = (" ->", " <-")
+
+    @staticmethod
+    def escape_name(name: str) -> str:
+        name = ArrowFormat.escape_name(name)
+        name = name.replace(" - ", " – ")
+        return name[:-2] + " –" if name.endswith(" -") else name
+
+    def render(self, s, r, o):
+        return f"{s} - {r} -> {o} ."
+
+    def render_inverse(self, s, r, o, inverse_name=None):
+        return f"{o} - {r} <- {s} ."
+
+    def statement(self, s, r, o):
+        return f"({s} - {r} -> {o})"
+
+    @staticmethod
+    def is_statement(node: str) -> bool:
+        return (node.startswith("(") and node.endswith(")")
+                and _split_dash(node[1:-1]) is not None)
+
+    def parse(self, line):
+        line = line.strip()
+        if not line.endswith(" ."):
+            return None
+        parsed = _split_dash(line[:-2])
+        if parsed is None:
+            return None
+        s, r, sep, o = parsed
+        return (s, r, o, False) if sep == "->" else (o, r, s, True)
+
+    @staticmethod
+    def structure(text):
+        """Completed components: the `` -`` link, then the direction arrow (depth 0)."""
+        depth, count = 0, 0
+        for i, char in enumerate(text):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth = max(depth - 1, 0)
+            elif depth == 0 and char == " ":
+                nxt = text[i + 1:i + 3]
+                if count == 0 and nxt[:1] == "-" and (len(nxt) == 1 or nxt[1] == " "):
+                    count = 1
+                elif count == 1 and nxt in ("->", "<-"):
+                    count = 2
+        return count, False
+
+
+def _split_dash(text):
+    """``(S, r, '->' | '<-', O)`` for ``S - r -> O`` / ``S - r <- O`` at depth 0, else None."""
+    depth, link = 0, None
+    for i, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif depth == 0:
+            if link is None and text[i:i + 3] == " - ":
+                link = i
+            elif link is not None and text[i:i + 4] in (" -> ", " <- "):
+                return text[:link], text[link + 3:i], text[i + 1:i + 3], text[i + 4:]
+    return None
+
+
 def _split_top(text):
     """Split at `` -> `` / `` <- `` outside parentheses: (parts, separators)."""
     parts, seps, depth, start, i = [], [], 0, 0, 0
@@ -180,7 +258,7 @@ def _split_top(text):
     return parts, seps
 
 
-FORMATS = {"angle": AngleFormat(), "arrow": ArrowFormat()}
+FORMATS = {"angle": AngleFormat(), "arrow": ArrowFormat(), "dash": DashFormat()}
 
 
 def get_format(fmt="angle"):

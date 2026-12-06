@@ -30,7 +30,7 @@ import yaml
 
 from refactx.fact_format import SENTINEL_WORDS, get_format
 
-ARROW = get_format("arrow")
+ARROW = get_format("arrow")  # target format; main() switches it with --format
 GROUP = re.compile(r"<([^<>\n]*)>")
 FACT_BLOCK = re.compile(r"<fact>(.*?)</fact>", re.S)
 COUNT_LINE = re.compile(r"<count>((?:\s*<[^<>\n]*>){1,2})")
@@ -58,13 +58,19 @@ class Converter:
         self.stats = {"facts": 0, "counts": 0, "inverse": 0, "unparsed_facts": 0}
 
     def _join(self, groups):
-        """Arrow text for 1-3 angle groups (subject, relation, object)."""
+        """Arrow/dash text for 1-3 angle groups (subject, relation, object).
+
+        dash: ``S - r -> O`` / ``S - r <- O``; a count (2 groups) keeps the
+        direction, ``S - r ->``.
+        """
         nodes = [node(g) for g in groups]
         sep = " -> "
         if len(groups) >= 2 and groups[1].strip() in self.inverse:
             nodes[1] = ARROW.escape_name(self.inverse[groups[1].strip()])
             sep = " <- "
             self.stats["inverse"] += 1
+        if ARROW.name == "dash" and len(nodes) >= 2:
+            return f"{nodes[0]} - {nodes[1]}{sep.rstrip()}" + (f" {nodes[2]}" if len(nodes) == 3 else "")
         return sep.join(nodes)
 
     def fact(self, match):
@@ -98,7 +104,10 @@ def main():
     parser.add_argument("--arrow-prompt", default="prompts/prompt_compact_arrow.yaml")
     parser.add_argument("--inverse-triples", default=None)
     parser.add_argument("--inverse-rules", default=None)
+    parser.add_argument("--format", choices=["arrow", "dash"], default="arrow")
     args = parser.parse_args()
+    global ARROW
+    ARROW = get_format(args.format)
 
     names = None
     if args.inverse_triples and args.inverse_rules:
@@ -115,7 +124,7 @@ def main():
             if angle_system in row.get("prompt", ""):
                 row["prompt"] = row["prompt"].replace(angle_system, arrow_system)
                 prompts_swapped += 1
-            row["fact_format"] = "arrow"
+            row["fact_format"] = args.format
             dst.write(json.dumps(row, ensure_ascii=False) + "\n")
             rows += 1
     print(f"{rows} rows, {prompts_swapped} prompts swapped, {converter.stats}")
