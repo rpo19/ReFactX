@@ -369,8 +369,19 @@ def main(config_path, flush_output, no_cuda):
                 avoid_duplicates=cfg.get('avoid_duplicates', True),
                 max_tool_calls=cfg.get('max_tool_calls'),
                 fact_format=cfg.get('fact_format', 'angle'),
+                **({'abbrev': True} if cfg.get('fact_abbrev') else {}),
             )
             constrained_processor = logits_processor_list[0]
+            if cfg.get("entity_list"):
+                # <ent> E1; E2; ... </ent>: titles of KB entities, no repetition (refactx/entities.py)
+                from refactx.entities import EntityListGeneration, Neo4jEntityLookup, build_name_index
+                el = dict(cfg["entity_list"])
+                pattern = el.pop("pattern", "<ent>")
+                gen_args = {k: el.pop(k) for k in ("max_items", "sentinel") if k in el}
+                label_index = build_name_index(Neo4jEntityLookup(**el).labels(), tokenizer, terminator=";")
+                constrained_processor.add_pattern(pattern, EntityListGeneration,
+                                                  label_index=label_index, **gen_args)
+                print(f"Entity list {pattern}: {el} {gen_args}")
             if cfg.get("entity_lookup"):
                 # <ent> Name -> list of KB entities with that name (refactx/entities.py)
                 from refactx.entities import (EntityLookupGeneration, Neo4jEntityLookup,

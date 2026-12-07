@@ -1,0 +1,161 @@
+"""<fact> with RDF abbreviations (`;` same subject, `,` same subject and relation)
+and <ent> as a title enumeration without repetition."""
+import math
+import re
+
+import torch
+
+from refactx.entities import EntityListGeneration, build_name_index
+from refactx.generate import FactGeneration
+from refactx.index import DictIndex
+
+V = 4096
+
+
+class Tok:
+    """Word-level toy tokenizer: ' <', ' .', ' ;', ' ,', ' word', '>', ... are single tokens."""
+    PAT = re.compile(r" [<;,.(]|\)>|\);| [^\s<>;,.()]+|[<>;,.()]|[^\s<>;,.()]+|\s")
+
+    def __init__(self):
+        self.vocab, self.inv = {}, {}
+
+    def encode(self, text, add_special_tokens=False):
+        out = []
+        for piece in self.PAT.findall(text):
+            if piece not in self.vocab:
+                self.vocab[piece] = len(self.vocab) + 1
+                self.inv[self.vocab[piece]] = piece
+            out.append(self.vocab[piece])
+        return out
+
+    def decode(self, ids):
+        return "".join(self.inv.get(i, "") for i in ids)
+
+
+class State:
+    def __init__(self, tok):
+        self.tokenizer = tok
+        self.tool_calls = 0
+        self.cache_index = DictIndex()
+        self.subtree_cache = DictIndex()
+        self.sentinel_remaining = []
+        self.on_sentinel_generated = None
+        self.ent_cache = DictIndex()
+        self.facts = []
+        self.state = 1
+
+    def cache_add(self, seq, start_idx=0):
+        self.tool_calls += 1
+        self.cache_index.add(seq, new_leaf=True)
+        self.facts.append(self.tokenizer.decode(seq))
+
+
+def allowed(gen, seq):
+    mask = torch.full((1, V), -math.inf)
+    gen.constrain(seq, mask, 0)
+    return {int(i) for i in (mask[0] == 0).nonzero()}
+
+
+def feed(gen, tok, text, seq=None):
+    seq = list(seq or [])
+    for t in tok.encode(text):
+        ok = allowed(gen, seq)
+        assert t in ok, f"{tok.decode([t])!r} not allowed after {tok.decode(seq)!r}"
+        seq.append(t)
+    return seq
+
+
+def finish(gen, seq):
+    while not gen.done:
+        ok = allowed(gen, seq)
+        assert len(ok) == 1, ok
+        seq.append(ok.pop())
+    return seq
+
+
+FACTS = [" <A (Q1)> <r> <x> .", " <A (Q1)> <r> <y> .", " <A (Q1)> <s> <z> .", " <B> <r> <x> ."]
+
+
+def make_fact(tok, state):
+    index = DictIndex()
+    for f in FACTS:
+        index.add(tok.encode(f))
+    return FactGeneration(state, tok, 0, index, eot=" </fact>\n", abbrev=True)
+
+
+def test_fact_abbreviations():
+    tok = Tok()
+    tok.encode(" </fact>\n ; ,")
+    state = State(tok)
+    gen = make_fact(tok, state)
+    seq = feed(gen, tok, " <A (Q1)> <r> <x> , <y> ; <s> <z> .")
+    seq = finish(gen, seq)
+    assert tok.decode(seq).endswith(" </fact>\n")
+    assert state.facts == [" <A (Q1)> <r> <x> .", " <A (Q1)> <r> <y> .", " <A (Q1)> <s> <z> ."]
+
+
+def test_fact_abbreviation_no_repeat_and_sentinel():
+    tok = Tok()
+    tok.encode(" </fact>\n ; , no further records")
+    state = State(tok)
+    gen = make_fact(tok, state)
+    seq = feed(gen, tok, " <A (Q1)> <r> <x> ,")
+    # <x> is already listed: only <y> may follow
+    seq = feed(gen, tok, " <", seq)
+    ok = allowed(gen, seq)
+    assert tok.encode("y")[0] in ok and tok.encode("x")[0] not in ok
+    seq = feed(gen, tok, "y> ,", seq)
+    seq = finish(gen, feed(gen, tok, " <", seq))  # every object listed -> no further records
+    assert "no further records" in tok.decode(seq)
+    assert state.facts[:2] == [" <A (Q1)> <r> <x> .", " <A (Q1)> <r> <y> ."]
+
+
+def test_plain_fact_unchanged():
+    tok = Tok()
+    tok.encode(" </fact>\n")
+    state = State(tok)
+    index = DictIndex()
+    for f in FACTS:
+        index.add(tok.encode(f))
+    gen = FactGeneration(state, tok, 0, index, eot=" </fact>\n")
+    seq = finish(gen, feed(gen, tok, " <B> <r> <x> ."))
+    assert state.facts == [" <B> <r> <x> ."]
+
+
+def test_ent_lists_titles_without_repetition():
+    tok = Tok()
+    tok.encode(" </ent>\n no further records")
+    index = build_name_index(["Wonder Woman (Q1)", "Wonder Woman (Q2)", "Wonder Woman Returns", "Rome"],
+                             tok, terminator=";")
+    state = State(tok)
+    gen = EntityListGeneration(state, tok, 0, index)
+    seq = feed(gen, tok, " Wonder Woman (Q1);")
+    # Q1 is listed: after "Wonder Woman (" only Q2
+    seq2 = feed(gen, tok, " Wonder Woman (", seq)
+    ok = allowed(gen, seq2)
+    assert tok.encode("Q2")[0] in ok and tok.encode("Q1")[0] not in ok
+    seq = feed(gen, tok, "Q2);", seq2)
+    # all homonyms listed: entering "(" gives "(no further records);"
+    seq = feed(gen, tok, " Wonder Woman (", seq)
+    ok = allowed(gen, seq)
+    assert ok == {tok.encode("no")[0]}  # the system starts "no further records);"
+    seq = feed(gen, tok, " further records);", seq + [ok.pop()])
+    assert tok.encode(" </")[0] in allowed(gen, seq)
+    seq = finish(gen, seq + [tok.encode(" </")[0]])
+    assert tok.decode(seq) == (" Wonder Woman (Q1); Wonder Woman (Q2); Wonder Woman (no further records);"
+                               " </ent>\n")
+    assert gen.items == ["Wonder Woman (Q1)", "Wonder Woman (Q2)", "Wonder Woman (no further records)"]
+    assert state.tool_calls == 1
+    # a later <ent> in the same answer cannot list them again
+    gen = EntityListGeneration(state, tok, 0, index)
+    seq = feed(gen, tok, " Wonder Woman")
+    ok = allowed(gen, seq)
+    assert tok.encode(" Returns")[0] in ok and tok.encode(" (")[0] not in ok
+
+
+def test_ent_needs_one_item_before_closing():
+    tok = Tok()
+    tok.encode(" </ent>\n")
+    index = build_name_index(["Rome"], tok, terminator=";")
+    gen = EntityListGeneration(State(tok), tok, 0, index)
+    assert tok.encode(" </")[0] not in allowed(gen, [])

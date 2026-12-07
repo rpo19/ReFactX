@@ -75,9 +75,17 @@ class FactGeneration(PatternConstrainedGeneration):
 
     def __init__(self, state, tokenizer, start_idx,
                  index, sentinel=True, sentinel_text=None,
-                 avoid_duplicates=True, eot='\n', fact_format='angle'):
+                 avoid_duplicates=True, eot='\n', fact_format='angle',
+                 abbrev=False, max_block_facts=10):
         super().__init__(state, tokenizer, start_idx)
         self.index = index
+        # RDF (Turtle) abbreviations inside one <fact> block: where a fact can end,
+        # " ;" goes on with the same subject and " ," with the same subject and
+        # relation; each abbreviated fact is matched against the trie as the full
+        # fact (see constrain).
+        self.abbrev = abbrev
+        self.max_block_facts = max_block_facts
+        self._base, self._seg, self._sep_at, self._block_facts = [], 0, None, 0
         self.sentinel = sentinel
         self.fact_format = get_format(fact_format)
         self.sentinel_text = sentinel_text or self.fact_format.sentinel_object
@@ -193,7 +201,57 @@ class FactGeneration(PatternConstrainedGeneration):
             self._in_object = self.fact_format.in_object(decoded)
         return self._at_or_past_object, self._in_object
 
+    def _encode1(self, text):
+        tok = getattr(self.tokenizer, 'tokenizer', self.tokenizer)
+        ids = tok.encode(text, add_special_tokens=False)
+        return ids[0] if len(ids) == 1 else None
+
+    def _abbrev_tokens(self):
+        if not hasattr(self, '_abbrev_ids'):
+            self._abbrev_ids = (self._encode1(' .'), self._encode1(' ;'), self._encode1(' ,'))
+        return self._abbrev_ids
+
+    def _prefix(self, fact, level):
+        """Shortest token prefix of ``fact`` with ``level`` components done
+        (1: subject, 2: subject and relation), as the trie tokenizes it."""
+        tok = self.tokenizer or self.state.tokenizer
+        for i in range(1, len(fact) + 1):
+            if self.fact_format.structure(tok.decode(fact[:i]))[0] >= level:
+                return list(fact[:i])
+        return list(fact)
+
     def constrain(self, sequence, mask, mask_idx):
+        if not self.abbrev:
+            return self._constrain(sequence, mask, mask_idx)
+        dot, semi, comma = self._abbrev_tokens()
+        seq = list(sequence)
+        if self._sep_at is not None and len(seq) == self._sep_at + 1:
+            if seq[-1] in (semi, comma):
+                # the model abbreviated: the fact before the separator is complete
+                fact = self._base + seq[self._seg:self._sep_at] + [dot]
+                self.state.cache_add(fact, self.start_idx)
+                self._block_facts += 1
+                level = 1 if seq[-1] == semi else 2
+                self._base, self._seg = self._prefix(fact, level), len(seq)
+                self._at_or_past_object, self._in_object = level >= 2, False
+                self.prev_exhausted = set()
+            self._sep_at = None
+        virtual = self._base + seq[self._seg:]
+        self._constrain(virtual, mask, mask_idx)
+        if (None in (dot, semi, comma) or self.done or self.state.sentinel_remaining
+                or self.eot_remaining or self._block_facts + 1 >= self.max_block_facts
+                or mask[mask_idx, dot] != 0 or mask[mask_idx, semi] == 0 or mask[mask_idx, comma] == 0):
+            return
+        try:
+            after, _ = self.index.next_tokens(virtual + [dot], state=self.state)
+        except Exception:
+            return
+        if not after:  # " ." would end the fact: " ;" / " ," may go on instead
+            mask[mask_idx, semi] = 0
+            mask[mask_idx, comma] = 0
+            self._sep_at = len(seq)
+
+    def _constrain(self, sequence, mask, mask_idx):
         state = self.state
 
         # Mid-sentinel: keep emitting the "no further records" object token by token.
@@ -587,6 +645,7 @@ class PatternConstrainedState():
         self.max_tool_calls = max_tool_calls
         self.tool_calls = 0
         self.ent_cache = DictIndex()  # names already looked up with <ent> (refactx.entities)
+        self.ent_dead = set()  # <ent> branches answered with "no further records"
         self.answer_prefix_remaining = []
         self.answer_started = False
 
@@ -644,6 +703,7 @@ class PatternConstrainedState():
         self.active_generation = None
         self.tool_calls = 0
         self.ent_cache = DictIndex()  # names already looked up with <ent> (refactx.entities)
+        self.ent_dead = set()
         self.answer_prefix_remaining = []
         self.answer_started = False
         if clear_patterns:
@@ -677,6 +737,7 @@ class PatternConstrainedState():
         self.max_tool_calls = other.max_tool_calls
         self.tool_calls = other.tool_calls
         self.ent_cache = deepcopy(other.ent_cache) if copy else other.ent_cache
+        self.ent_dead = set(getattr(other, 'ent_dead', ())) if copy else getattr(other, 'ent_dead', set())
         self.answer_prefix_remaining = list(other.answer_prefix_remaining)
         self.answer_started = other.answer_started
 

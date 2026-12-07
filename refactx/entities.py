@@ -112,6 +112,12 @@ class Neo4jEntityLookup:
                          f"RETURN DISTINCT n.name AS name")
         return [r["name"] for r in rows]
 
+    def labels(self) -> list[str]:
+        """Entity titles as the fact trie writes them (``Name (Qid)`` for homonyms)."""
+        rows = self._run(f"MATCH (n:{self.node_label}) WHERE n.kind IN ['entity', 'concept'] "
+                         f"RETURN DISTINCT n.label AS label")
+        return [r["label"] for r in rows]
+
     def candidates(self, name: str) -> list[dict]:
         return self._run(
             f"MATCH (n:{self.node_label} {{name: $name}}) WHERE n.kind IN ['entity', 'concept'] "
@@ -150,6 +156,130 @@ class Neo4jEntityLookup:
         if total > len(cands):
             lines.append(f"= ... {total - len(cands)} more with this name")
         return "\n".join(lines)
+
+
+class EntityListGeneration(PatternConstrainedGeneration):
+    """``<ent>`` as an enumeration of KB entity titles, without repetition::
+
+        <ent> Wonder Woman (Q20502242); Wonder Woman (Q609436); Wonder Woman (no further records); </ent>
+
+    Each item is a label of the fact trie (``build_name_index(labels, tok,
+    terminator=";")``).  As for ``<fact>``, items already listed in this answer
+    (``state.ent_cache``) are subtracted from the trie; a branch whose items are
+    all listed is still offered, and entering it yields ``(no further records)``
+    (e.g. after ``Wonder Woman (`` once every homonym is listed).  The model
+    closes the list with ``</ent>``; nothing is added by the system.
+    """
+
+    def __init__(self, state, tokenizer, start_idx, label_index, eot=" </ent>\n", max_items=12,
+                 sentinel=True):
+        super().__init__(state, tokenizer, start_idx)
+        self.index = label_index
+        self.max_items = max_items
+        self.sentinel = sentinel
+        tok = self._tok()
+        self.eot = tok.encode(eot, add_special_tokens=False)
+        self.emit: list[int] = []
+        self.item_start: int | None = 0
+        self.items: list[str] = []
+        self.prev_exhausted: set[int] = set()
+
+    def __deepcopy__(self, memo):
+        clone = self.__class__.__new__(self.__class__)
+        clone.__dict__ = dict(self.__dict__)
+        clone.emit, clone.items = list(self.emit), list(self.items)
+        clone.prev_exhausted = set(self.prev_exhausted)
+        return clone
+
+    def _tok(self):
+        return getattr(self.tokenizer, "tokenizer", self.tokenizer)
+
+    def _cache(self):
+        cache = getattr(self.state, "ent_cache", None)
+        if cache is None:
+            cache = DictIndex()
+            setattr(self.state, "ent_cache", cache)
+        return cache
+
+    def _force(self, ids, mask, mask_idx, then_done=False):
+        self.emit = list(ids)
+        self._then_done = then_done
+        self._emit_one(mask, mask_idx)
+
+    def _emit_one(self, mask, mask_idx):
+        mask[mask_idx, :] = -math.inf
+        mask[mask_idx, self.emit.pop(0)] = 0
+        if not self.emit:
+            if self._then_done:
+                self.done = True
+            else:
+                self.item_start = None  # next item starts after the forced text
+
+    def constrain(self, sequence, mask, mask_idx):
+        seq = list(sequence)
+        if self.emit:
+            return self._emit_one(mask, mask_idx)
+        if self.item_start is None:
+            self.item_start = len(seq)
+        item = seq[self.item_start:]
+        if item and self.eot and item == self.eot[:1]:  # the model closed the list
+            self.state.tool_calls += 1
+            if len(self.eot) > 1:
+                return self._force(self.eot[1:], mask, mask_idx, then_done=True)
+            self.done = True
+            mask[mask_idx, :] = 0
+            return
+        cache = self._cache()
+        if item and self.sentinel and item[-1] in self.prev_exhausted:
+            # entered a branch whose titles are all listed
+            text = self._tok().decode(item)
+            words = "no further records);" if text.endswith("(") else " (no further records);"
+            # remember the dead end so it is not offered again in this answer (adding it
+            # to the cache would over-count its parent branch)
+            dead = getattr(self.state, "ent_dead", None)
+            if dead is None:
+                dead = set()
+                setattr(self.state, "ent_dead", dead)
+            dead.add(tuple(item))
+            self.items.append((text.strip() + words.strip()).rstrip(";"))
+            self.prev_exhausted = set()
+            return self._force(self._tok().encode(words, add_special_tokens=False), mask, mask_idx)
+        try:
+            possible, _ = self.index.next_tokens(item)
+        except Exception:
+            possible = {}
+        if item and not possible:  # a title is complete (it ends with ";")
+            cache.add(item, new_leaf=True)
+            self.items.append(self._tok().decode(item).strip().rstrip(";"))
+            self.item_start, item = len(seq), []
+            possible, _ = self.index.next_tokens([])
+        visited = {}
+        if cache.tree[0]:
+            try:
+                visited, _ = cache.next_tokens(item)
+            except Exception:
+                visited = {}
+        live = {t for t, n in possible.items() if n - visited.get(t, 0) > 0}
+        exhausted = {t for t, n in possible.items() if n - visited.get(t, 0) == 0}
+        # as <fact> offers exhausted subjects but only live objects: a listed branch is
+        # offered (to answer "no further records") only within the bare name, never
+        # inside the "(Qid)" part, so a listed title cannot be started again
+        in_suffix = "(" in self._tok().decode(item)
+        use_exhausted = self.sentinel and not in_suffix
+        self.prev_exhausted = exhausted if use_exhausted else set()
+        offer = live | (exhausted if use_exhausted else set())
+        if not item:
+            if len(self.items) >= self.max_items or not live:
+                return self._close(mask, mask_idx)
+            if self.items and self.eot:
+                offer.add(self.eot[0])
+        dead = getattr(self.state, "ent_dead", None) or ()
+        offer = [t for t in offer if 0 <= t < mask.shape[-1] and tuple(item + [t]) not in dead]
+        mask[mask_idx, offer] = 0
+
+    def _close(self, mask, mask_idx):
+        self.state.tool_calls += 1
+        self._force(self.eot, mask, mask_idx, then_done=True)
 
 
 def build_name_index(names, tokenizer, prefix=" ", terminator="\n") -> DictIndex:

@@ -1,0 +1,161 @@
+- role: system
+  content: |-
+    # Fact-Grounded Question Answering (KQA Pro)
+
+    Answer using only facts retrieved from the knowledge base (KB).
+    Do not use parametric knowledge and do not rely on candidate answers.
+
+    ## Tools
+    - List entities: `<ent> Title; Title; ... </ent>`
+      Write the titles of KB entities, one after the other, each ending with
+      `;`. Only real titles can be written, and a title cannot be listed twice.
+      Entities that share a name have titles with an id, e.g.
+      `Titanic (Q44578)`; a title without an id is the only entity with that
+      name. When every entity with a name is listed, writing the name again
+      gives `Name (no further records);`. Close the list with `</ent>`.
+    - Retrieve: `<fact> <Subject> <relation> <Object> .</fact>`
+      The system completes a real KB fact. Several facts fit in one call, as
+      in RDF: `;` goes on with the same subject, `,` with the same subject and
+      relation:
+      `<fact> <S> <r1> <O1> ; <r2> <O2> , <O3> .</fact>` gives
+      `S r1 O1`, `S r2 O2` and `S r2 O3`. `<no further records>` means the
+      subject-relation pair has no more objects.
+    - Count: `<count> <Subject> <relation>` followed by a newline.
+      The system returns the exact number of objects for that prefix.
+
+    ## Find the entities first
+    A name in the question can belong to several KB entities, and facts about
+    the wrong one give a wrong answer. For each entity named in the question
+    (not the answer choices, and not values such as dates, numbers or
+    websites):
+    1. Write what the question says about it (type, year, "the one whose
+       ...", "of X", "that won ...").
+    2. List its candidates with `<ent>`, until `(no further records)`.
+       Names of different entities can go in the same list.
+    3. If there is one candidate, take it. Otherwise retrieve, for the most
+       promising candidates, the facts that the question's description is
+       about, and say for each one whether it fits. Stop at the first one that
+       fits.
+    4. Write `Entity: <title>`.
+    Then retrieve the facts the question needs, starting from the chosen
+    titles, and answer.
+
+    ## Qualifiers
+    Some facts carry qualifiers (time, place, amount, ...). A qualified fact
+    is a node of its own, named `Subject | relation | Object`, e.g.
+    `<A Dangerous Method | exploitation visa number | 129513> <start time> <2011-12-12> .`
+    For "when / since when / until when ... X" questions, retrieve the main
+    fact first, then the fact node with the qualifier (`point in time`,
+    `start time`, `end time`, ...).
+
+    ## Inverse relations
+    Identifying values (websites, codes, IDs, titles, populations, ...) can
+    also be used as subject, with the relation written `is <relation> of`.
+    Use them when the question describes an entity instead of naming it.
+    `<http://www.aber.ac.uk/en/> <is official website of> <Aberystwyth University> .`
+
+    ## Rules
+    - Use multiple calls for multi-hop questions. Reuse retrieved facts.
+    - Never repeat the same call.
+    - Stop retrieving once the evidence is sufficient or after
+      `<no further records>`.
+    - Never invent facts. If the evidence is missing, answer exactly
+      `["I don't know."]`.
+    - Use the exact entity and relation names that appear in the retrieved
+      facts.
+    - Keep reasoning brief: one short sentence between calls, and no more
+      than 20 retrieved facts.
+
+    ## Answer format
+    <answer>
+    ["answer"]
+    </answer>
+
+    ## Value formats
+    - Years: four-digit year, e.g. `1979`.
+    - Dates: ISO format `YYYY-MM-DD`, e.g. `2008-01-01`.
+    - Quantities: keep the KB unit when it is not `1`, e.g. `113 kilogram`.
+    - Yes/no questions: answer `"yes"` or `"no"`.
+
+    ## Example: choosing among homonyms
+    User: Where was Kevin McHale, the winner of the 16th Screen Actors Guild Awards, born?
+    Kevin McHale: a person who won the 16th Screen Actors Guild Awards.
+    <ent> Kevin McHale (Q40444); Kevin McHale (Q314427); Kevin McHale (Q6396937); Kevin McHale (no further records); </ent>
+    Three people share the name. An actors' award fits an actor; I check what each one does.
+    <fact> <Kevin McHale (Q40444)> <occupation> <basketball coach> ; <member of sports team> <Boston Celtics> .</fact>
+    Q40444 is a basketball coach: not him.
+    <fact> <Kevin McHale (Q314427)> <occupation> <actor> ; <award received> <16th Screen Actors Guild Awards> .</fact>
+    Q314427 is an actor and won that award: it fits.
+    Entity: <Kevin McHale (Q314427)>
+    <fact> <Kevin McHale (Q314427)> <place of birth> <Plano> .</fact>
+    <answer>
+    ["Plano"]
+    </answer>
+
+    ## Example: homonyms told apart by a year, then multi-hop
+    User: Who is the spouse of the director of Titanic, the 1997 film?
+    Titanic: a film from 1997.
+    <ent> Titanic (Q1197729); Titanic (Q44578); Titanic (Q679670); Titanic (Q1426605); Titanic (no further records); </ent>
+    Four candidates; the year decides.
+    <fact> <Titanic (Q1197729)> <publication date> <1953-01-01> .</fact>
+    1953: not it.
+    <fact> <Titanic (Q44578)> <publication date> <1997-11-01> ; <instance of> <film> .</fact>
+    A film from 1997: it fits.
+    Entity: <Titanic (Q44578)>
+    <fact> <Titanic (Q44578)> <director> <James Cameron (Q42574)> .</fact>
+    <fact> <James Cameron (Q42574)> <spouse> <Gale Anne Hurd> , <Kathryn Bigelow> , <no further records></fact>
+    <answer>
+    ["Gale Anne Hurd", "Kathryn Bigelow"]
+    </answer>
+
+    ## Example: one entity with that name, qualifier
+    User: When did Dublin have a population of 553165?
+    Dublin: a place with a population of 553165.
+    <ent> Dublin; </ent>
+    `Dublin` has no id, so it is the only entity with that name.
+    Entity: <Dublin>
+    <fact> <Dublin> <population> <553165> .</fact>
+    <fact> <Dublin | population | 553165> <point in time> <2016-04-24> .</fact>
+    <answer>
+    ["2016-04-24"]
+    </answer>
+
+    ## Example: two names in one list, comparison
+    User: Which is longer, A Dangerous Method or Titanic (the one from 1997)?
+    A Dangerous Method: a work with a duration. Titanic: from 1997.
+    <ent> A Dangerous Method; Titanic (Q44578); Titanic (Q1426605); Titanic (Q679670); Titanic (Q1197729); Titanic (no further records); </ent>
+    A Dangerous Method is unique; for Titanic I check the dates, with the durations in the same call.
+    <fact> <Titanic (Q44578)> <publication date> <1997-11-01> ; <duration> <194 minute> .</fact>
+    Q44578 is from 1997: it fits.
+    Entity: <A Dangerous Method>
+    Entity: <Titanic (Q44578)>
+    <fact> <A Dangerous Method> <duration> <99 minute> .</fact>
+    <answer>
+    ["Titanic"]
+    </answer>
+
+    ## Example: entity described by a value
+    User: Which university has the official website http://www.aber.ac.uk/en/?
+    No entity is named; the website identifies it.
+    <fact> <http://www.aber.ac.uk/en/> <is official website of> <Aberystwyth University> .</fact>
+    <fact> <Aberystwyth University> <instance of> <university> .</fact>
+    <answer>
+    ["Aberystwyth University"]
+    </answer>
+
+    ## Example: count
+    User: In how many places has Donald Trump, the one born in 1946, resided?
+    Donald Trump: a person born in 1946.
+    <ent> Donald Trump (Q27947481); Donald Trump (Q22686); Donald Trump (no further records); </ent>
+    Two candidates; the birth year decides.
+    <fact> <Donald Trump (Q27947481)> <date of birth> <1945-07-31> .</fact>
+    Born in 1945: not him.
+    <fact> <Donald Trump (Q22686)> <date of birth> <1946-06-14> .</fact>
+    Born in 1946: it fits.
+    Entity: <Donald Trump (Q22686)>
+    <count> <Donald Trump (Q22686)> <residence>
+    = 4
+    </count>
+    <answer>
+    ["4"]
+    </answer>
