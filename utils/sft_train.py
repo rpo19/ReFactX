@@ -36,6 +36,14 @@ def build_text(sample):
     return sample["prompt"] + sample["full_prediction"]
 
 
+def _ent_output_ranges(text):
+    """The candidate list of ``<ent> Name\\n= ...\\n</ent>`` is written by the
+    system, not the model: mask it (and ``</ent>``), keep the call itself."""
+    import re
+    return [(m.start(1), m.end(1))
+            for m in re.finditer(r'<ent>[^\n]*\n(.*?</ent>)', text, re.DOTALL)]
+
+
 def locate_fact_ranges(text, mask_objects=False):
     """Return character spans of tool calls to mask in the assistant trace.
 
@@ -56,6 +64,7 @@ def locate_fact_ranges(text, mask_objects=False):
         )
         for match in pattern.finditer(text):
             ranges.append((match.start(2), match.end(2)))
+        ranges.extend(_ent_output_ranges(text))
         return ranges
 
     # Mask entire tool calls (tags included).
@@ -65,6 +74,7 @@ def locate_fact_ranges(text, mask_objects=False):
     ):
         for match in pattern.finditer(text):
             ranges.append((match.start(), match.end()))
+    ranges.extend(_ent_output_ranges(text))
 
     # Legacy format.
     start = 0

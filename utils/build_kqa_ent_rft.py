@@ -1,0 +1,89 @@
+"""Rejection-sampled SFT data for the entity stage (KQA Pro, ``<ent>``).
+
+Keeps the model's own traces (``utils/eval.py`` output on *train* questions)
+that are right at every stage measured by ``utils/kqa_stage_metrics.py``:
+
+* the answer is correct (stage 3);
+* every ambiguous question entity resolved to the gold homonym, and no wrong
+  homonym was used (stage 1);
+* a fact linking a gold entity with a gold relation was retrieved (stage 2),
+  when the program has one;
+* no budget overrun, no "I don't know", no repeated lookup.
+
+The few-shot system prompt is replaced by a short one (no examples) so the
+student learns the behaviour, not the examples.
+
+    python utils/build_kqa_ent_rft.py logs/kqa_ent2_rftgen_train1000.out.0 \
+        --system prompts/prompt_kqa_pro_ent2_short.yaml --out logs/kqa_ent_rft/rft.jsonl
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from refactx.fact_format import get_format  # noqa: E402
+from utils.kqa_stage_metrics import KB, load, score  # noqa: E402
+
+SYSTEM_RE = re.compile(r"(<\|im_start\|>system\n)(.*?)(<\|im_end\|>)", re.DOTALL)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("outs", nargs="+")
+    ap.add_argument("--system", required=True, help="prompt yaml whose system message replaces the eval one")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--require-s2", action="store_true", default=True)
+    args = ap.parse_args()
+
+    system = yaml.safe_load(open(args.system))[0]["content"]
+    kb = KB()
+    reasons = collections.Counter()
+    kept = []
+    for path in args.outs:
+        rows, fmt_name = load(path)
+        fmt = get_format(fmt_name)
+        for row in rows:
+            res = score(kb, fmt, row)
+            pred = row.get("full_prediction") or ""
+            if not res["correct"]:
+                reasons["wrong answer"] += 1
+            elif res.get("dont_know") or row.get("reached_max_tokens"):
+                reasons["dont know / max tokens"] += 1
+            elif "already listed above" in pred:
+                reasons["repeated lookup"] += 1
+            elif "s1" in res and (not res["s1"] or res.get("wrong_homonym")):
+                reasons["wrong entity"] += 1
+            elif args.require_s2 and "s2" in res and not res["s2"]:
+                reasons["no gold fact"] += 1
+            else:
+                reasons["kept"] += 1
+                prompt, n = SYSTEM_RE.subn(lambda m: m.group(1) + system + m.group(3), row["prompt"], count=1)
+                assert n == 1, "no system message in prompt"
+                kept.append({
+                    "prompt": prompt,
+                    "full_prediction": pred.rstrip() + "<|im_end|>",
+                    "question": row["input_sample"]["question"],
+                    "gt_answer": row["gt_answer"],
+                    "dataset": "kqa_pro",
+                    "ambiguous": res["ambiguous"],
+                    "ent_calls": res["ent_calls"],
+                    "source_log": path,
+                    "id": row["input_sample"]["id"],
+                })
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    with open(args.out, "w") as f:
+        for k in kept:
+            f.write(json.dumps(k, ensure_ascii=False) + "\n")
+    amb = sum(k["ambiguous"] for k in kept)
+    print(dict(reasons), f"kept={len(kept)} ambiguous={amb}")
+
+
+if __name__ == "__main__":
+    main()

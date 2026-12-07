@@ -586,6 +586,7 @@ class PatternConstrainedState():
         # retrieval loops that otherwise run into max_new_tokens.
         self.max_tool_calls = max_tool_calls
         self.tool_calls = 0
+        self.ent_names = set()
         self.answer_prefix_remaining = []
         self.answer_started = False
 
@@ -642,6 +643,7 @@ class PatternConstrainedState():
         self._first_call = True
         self.active_generation = None
         self.tool_calls = 0
+        self.ent_names = set()  # names already looked up with <ent> (refactx.entities)
         self.answer_prefix_remaining = []
         self.answer_started = False
         if clear_patterns:
@@ -674,6 +676,7 @@ class PatternConstrainedState():
         self._thinking_cache_reset_done = other._thinking_cache_reset_done
         self.max_tool_calls = other.max_tool_calls
         self.tool_calls = other.tool_calls
+        self.ent_names = set(getattr(other, "ent_names", ()))
         self.answer_prefix_remaining = list(other.answer_prefix_remaining)
         self.answer_started = other.answer_started
 
