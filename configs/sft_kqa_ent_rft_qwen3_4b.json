@@ -1,5 +1,5 @@
 {
-  "_description": "KQA entity-stage RFT pilot: Qwen3-4B own v4ent2 traces on 1000 train questions, filtered by stage metrics (correct answer + gold entity + gold fact); short system prompt; ent output and fact objects masked",
+  "_description": "KQA entity-stage RFT pilot: Qwen3-4B own v4ent3 (ent cards) traces on 1000 train questions, filtered by stage metrics (correct answer + gold entity + gold fact); short system prompt; ent output and fact objects masked",
   "model_name": "Qwen/Qwen3-4B-Instruct-2507",
   "data": "logs/kqa_ent_rft/rft.jsonl",
   "mask_triples": false,

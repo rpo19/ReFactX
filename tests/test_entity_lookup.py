@@ -62,3 +62,24 @@ def test_ent_lists_homonyms_and_constrains_names():
 def test_format_candidate():
     assert format_candidate({"label": "Milan (Q6850484)", "types": ["film"], "year": "2003",
                              "degree": 8}) == "= <Milan (Q6850484)> film, 2003, 8 facts"
+
+
+def test_ent_cannot_repeat_a_lookup():
+    """As for <fact>, a name already looked up leaves the trie (per state)."""
+    tok = Tok()
+    index = build_name_index(["Milan", "Milan Kundera", "Rome"], tok)
+    state = State()
+    run(EntityLookupGeneration(state, tok, 0, index, Lookup()), " Milan\n")
+    gen = EntityLookupGeneration(state, tok, 0, index, Lookup())
+    seq = [ord(c) for c in " Milan"]
+    mask = torch.full((1, 0x3000), -math.inf)
+    gen.constrain(seq, mask, 0)
+    assert mask[0, ord("\n")] == -math.inf and mask[0, ord(" ")] == 0  # only "Milan Kundera" left
+    mask = torch.full((1, 0x3000), -math.inf)
+    gen.constrain([ord(" ")], mask, 0)
+    assert mask[0, ord("R")] == 0 and mask[0, ord("M")] == 0
+    # a fresh state (next question) may look Milan up again
+    gen = EntityLookupGeneration(State(), tok, 0, index, Lookup())
+    mask = torch.full((1, 0x3000), -math.inf)
+    gen.constrain(seq, mask, 0)
+    assert mask[0, ord("\n")] == 0
