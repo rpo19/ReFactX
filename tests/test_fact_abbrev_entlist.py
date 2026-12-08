@@ -49,6 +49,11 @@ class State:
         self.cache_index.add(seq, new_leaf=True)
         self.facts.append(self.tokenizer.decode(seq))
 
+    def record_sentinel(self, seq, start_idx=0):
+        self.tool_calls += 1
+        self.fact_dead_prefixes = getattr(self, "fact_dead_prefixes", set()) | {tuple(seq)}
+        self.facts.append(self.tokenizer.decode(seq))
+
 
 def allowed(gen, seq):
     mask = torch.full((1, V), -math.inf)
@@ -188,3 +193,40 @@ def test_ent_list_cap():
         EntityListGeneration(state, tok, 0, index, max_lists=2).constrain([], torch.zeros(1, V), 0)
     gen = EntityListGeneration(state, tok, 0, index, max_lists=2)
     assert tok.decode(finish(gen, [])) == " </ent>\n"
+
+
+def test_dead_subject_does_not_reoffer_exhausted_relations():
+    tok = Tok()
+    tok.encode(" </fact>\n ; , no further records")
+    state = State(tok)
+    gen = make_fact(tok, state)
+    finish(gen, feed(gen, tok, " <A (Q1)> <r> <x> , <y> ."))
+    assert getattr(state, "sentinel_streak", 0) == 0
+    # <r> is exhausted: choosing it gives the relation-level sentinel
+    gen = make_fact(tok, state)
+    seq = finish(gen, feed(gen, tok, " <A (Q1)> <r"))
+    assert "no further records" in tok.decode(seq)
+    assert state.sentinel_streak == 1
+    # the same subject again: the exhausted <r> is no longer offered, <s> is
+    gen = make_fact(tok, state)
+    ok = allowed(gen, feed(gen, tok, " <A (Q1)> <"))
+    assert tok.encode("s")[0] in ok and tok.encode("r")[0] not in ok
+
+
+def test_sentinel_does_not_exhaust_live_siblings():
+    """A dead end recorded with no further records must not make the rest of
+    the subject look visited (the partial sequence is not a fact)."""
+    tok = Tok()
+    tok.encode(" </fact>\n ; , no further records")
+    state = State(tok)
+    gen = make_fact(tok, state)
+    finish(gen, feed(gen, tok, " <A (Q1)> <r> <x> , <y> ."))
+    for _ in range(2):  # the same dead end twice: the second time it is not offered
+        gen = make_fact(tok, state)
+        seq = feed(gen, tok, " <A (Q1)> <")
+        if tok.encode("r")[0] in allowed(gen, seq):
+            finish(gen, feed(gen, tok, "r", seq))
+    gen = make_fact(tok, state)
+    seq = finish(gen, feed(gen, tok, " <A (Q1)> <s> <z> ."))
+    assert state.facts[-1] == " <A (Q1)> <s> <z> ."
+    assert state.sentinel_streak == 0

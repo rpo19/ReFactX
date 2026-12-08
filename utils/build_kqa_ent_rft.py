@@ -40,6 +40,8 @@ def main():
     ap.add_argument("--system", required=True, help="prompt yaml whose system message replaces the eval one")
     ap.add_argument("--out", required=True)
     ap.add_argument("--require-s2", action="store_true", default=True)
+    ap.add_argument("--max-sentinels", type=int, default=2,
+                    help="drop traces with more <fact> calls ending in no further records")
     args = ap.parse_args()
 
     system = yaml.safe_load(open(args.system))[0]["content"]
@@ -58,6 +60,12 @@ def main():
                 reasons["dont know / max tokens"] += 1
             elif "already listed above" in pred:
                 reasons["repeated lookup"] += 1
+            elif "<answer>" not in pred:
+                reasons["no answer tag"] += 1
+            elif (re.search(r"<[^<>]*<no further records>", pred)
+                  or pred.count("no further records></fact>") + pred.count("<no further records> .</fact>")
+                  > args.max_sentinels):
+                reasons["sentinel loop"] += 1
             elif "s1" in res and (not res["s1"] or res.get("wrong_homonym")):
                 reasons["wrong entity"] += 1
             elif args.require_s2 and "s2" in res and not res["s2"]:

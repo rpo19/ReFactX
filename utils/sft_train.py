@@ -40,8 +40,35 @@ def _ent_output_ranges(text):
     """The candidate list of ``<ent> Name\\n= ...\\n</ent>`` is written by the
     system, not the model: mask it (and ``</ent>``), keep the call itself."""
     import re
+    # only the multi-line form: an <ent> title list on one line
+    # (``<ent> T1; T2; </ent>``) is written by the model and stays in the loss
     return [(m.start(1), m.end(1))
-            for m in re.finditer(r'<ent>[^\n]*\n(.*?</ent>)', text, re.DOTALL)]
+            for m in re.finditer(r'<ent>[^\n<]*\n(.*?</ent>)', text, re.DOTALL)]
+
+
+_GROUP_OR_SEP = None
+
+
+def _fact_object_ranges(text):
+    """Object slots of every ``<fact>`` block, RDF abbreviations included:
+    ``<S> <r> <O1> , <O2> ; <r2> <O3> .`` -> O1, O2, O3."""
+    import re
+    global _GROUP_OR_SEP
+    if _GROUP_OR_SEP is None:
+        _GROUP_OR_SEP = re.compile(r'<([^<>]*)>|(?<=\s)([;,])(?=\s)')
+    ranges = []
+    for block in re.finditer(r'<fact>(.*?)</fact>', text, re.DOTALL):
+        slot = 0  # 0 subject, 1 relation, 2 object
+        for m in _GROUP_OR_SEP.finditer(text, block.start(1), block.end(1)):
+            if m.group(2) == ';':
+                slot = 1
+            elif m.group(2) == ',':
+                slot = 2
+            elif m.group(1) is not None:
+                if slot == 2:
+                    ranges.append((m.start(1), m.end(1)))
+                slot = min(slot + 1, 3)
+    return ranges
 
 
 def locate_fact_ranges(text, mask_objects=False):
@@ -57,13 +84,9 @@ def locate_fact_ranges(text, mask_objects=False):
     ranges = []
 
     if mask_objects:
-        # Mask only the object slot of <fact> <S> <R> <O> . </fact>
-        pattern = re.compile(
-            r'(<fact>.*?<[^>]*>\s*<[^>]*>\s*<)(.*?)(>\s*\.\s*</fact>)',
-            re.DOTALL,
-        )
-        for match in pattern.finditer(text):
-            ranges.append((match.start(2), match.end(2)))
+        # Mask only the object slots of <fact> <S> <R> <O> . </fact>
+        # (and of <S> <R> <O1> , <O2> ; <R2> <O3> . blocks)
+        ranges.extend(_fact_object_ranges(text))
         ranges.extend(_ent_output_ranges(text))
         return ranges
 

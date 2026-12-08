@@ -372,6 +372,11 @@ def main(config_path, flush_output, no_cuda):
                 **({'abbrev': True} if cfg.get('fact_abbrev') else {}),
             )
             constrained_processor = logits_processor_list[0]
+            if cfg.get("max_sentinel_streak"):
+                # after N <fact> calls in a row that found only "no further records",
+                # no more <fact>: the model has to answer (or use another tool)
+                constrained_processor.cap_pattern("sentinel_streak", cfg["max_sentinel_streak"],
+                                                  ["<", " <", "\n<"], "fact")
             if cfg.get("entity_list"):
                 # <ent> E1; E2; ... </ent>: titles of KB entities, no repetition (refactx/entities.py)
                 from refactx.entities import EntityListGeneration, Neo4jEntityLookup, build_name_index

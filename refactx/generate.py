@@ -178,8 +178,22 @@ class FactGeneration(PatternConstrainedGeneration):
     def _finish(self):
         # print('finish')
         if self.completed_with_sentinel and hasattr(self, '_sentinel_triple'):
-            self.state.cache_add(self._sentinel_triple, self.start_idx)
-            #print('Adding sentinel triple to cache', self._sentinel_triple)
+            # recorded, but not added to the visit counts: a partial sequence
+            # counted as a fact would make its live siblings look exhausted
+            record = getattr(self.state, 'record_sentinel', None) or self.state.cache_add
+            record(self._sentinel_triple, self.start_idx)
+            # a dead end on this subject: its exhausted relations are not offered again
+            subj = self._subject_key(self._sentinel_triple)
+            if subj is not None:
+                dead = getattr(self.state, 'fact_dead_subjects', None)
+                if dead is None:
+                    dead = set()
+                    setattr(self.state, 'fact_dead_subjects', dead)
+                dead.add(subj)
+        # consecutive <fact> calls that found nothing new (only a sentinel)
+        found_nothing = self.completed_with_sentinel and self._block_facts == 0
+        streak = getattr(self.state, 'sentinel_streak', 0)
+        setattr(self.state, 'sentinel_streak', streak + 1 if found_nothing else 0)
         self.state.subtree_cache.reset()
         self.state.sentinel_remaining = []
         self.state.state = 0
@@ -200,6 +214,14 @@ class FactGeneration(PatternConstrainedGeneration):
         if not self._in_object:
             self._in_object = self.fact_format.in_object(decoded)
         return self._at_or_past_object, self._in_object
+
+    def _subject_key(self, sequence):
+        """Token prefix of the completed subject of ``sequence`` (None if the
+        subject is not complete)."""
+        tok = self.tokenizer or self.state.tokenizer
+        if self.fact_format.structure(tok.decode(sequence))[0] < 1:
+            return None
+        return tuple(self._prefix(sequence, 1))
 
     def _encode1(self, text):
         tok = getattr(self.tokenizer, 'tokenizer', self.tokenizer)
@@ -336,6 +358,10 @@ class FactGeneration(PatternConstrainedGeneration):
         else:
             live = dict(possible_tokens)
 
+        dead_prefixes = getattr(state, 'fact_dead_prefixes', None)
+        if dead_prefixes and exhausted:  # a dead end already answered is not offered again
+            exhausted = {t: r for t, r in exhausted.items()
+                         if tuple(sequence) + (t,) not in dead_prefixes}
         self.prev_exhausted = set(exhausted.keys())
 
         if len(possible_tokens) == 0:
@@ -355,6 +381,10 @@ class FactGeneration(PatternConstrainedGeneration):
         at_or_past_object, _ = self._structural_flags(sequence)
 
         if at_or_past_object:
+            offer_keys = list(live.keys())
+        elif exhausted and self._subject_key(sequence) in getattr(state, 'fact_dead_subjects', ()):
+            # this subject already gave "no further records": its exhausted
+            # relations stay closed instead of looping into the sentinel again
             offer_keys = list(live.keys())
         else:
             offer_keys = list(set(list(live.keys()) + list(exhausted.keys())))
@@ -647,6 +677,9 @@ class PatternConstrainedState():
         self.ent_cache = DictIndex()  # names already looked up with <ent> (refactx.entities)
         self.ent_dead = set()  # <ent> branches answered with "no further records"
         self.ent_lists = 0
+        self.fact_dead_subjects = set()  # subjects that already gave a relation-level sentinel
+        self.fact_dead_prefixes = set()  # partial facts answered with no further records
+        self.sentinel_streak = 0  # consecutive <fact> calls that found only a sentinel
         self.answer_prefix_remaining = []
         self.answer_started = False
 
@@ -681,6 +714,19 @@ class PatternConstrainedState():
         if self.on_triple_generated is not None:
             self.on_triple_generated(list(sequence))
 
+    def record_sentinel(self, sequence, start_idx=0):
+        """Like cache_add for a call that ended in "no further records": the
+        partial sequence is logged and remembered as a dead end, but it is not a
+        fact, so it does not enter the visit counts of cache_index."""
+        self.tool_calls += 1
+        self.fact_dead_prefixes.add(tuple(sequence))
+        self.generated_triples.append(sequence)
+        self.generated_triples_idx.append([list(range(start_idx, len(sequence)))])
+        if self.tokenizer is not None:
+            self.generated_triples_str.append(self.tokenizer.decode(sequence))
+        if self.on_triple_generated is not None:
+            self.on_triple_generated(list(sequence))
+
     def is_constrained(self):
         return self.active_generation is not None
 
@@ -706,6 +752,9 @@ class PatternConstrainedState():
         self.ent_cache = DictIndex()  # names already looked up with <ent> (refactx.entities)
         self.ent_dead = set()
         self.ent_lists = 0
+        self.fact_dead_subjects = set()
+        self.fact_dead_prefixes = set()
+        self.sentinel_streak = 0
         self.answer_prefix_remaining = []
         self.answer_started = False
         if clear_patterns:
@@ -741,6 +790,9 @@ class PatternConstrainedState():
         self.ent_cache = deepcopy(other.ent_cache) if copy else other.ent_cache
         self.ent_dead = set(getattr(other, 'ent_dead', ())) if copy else getattr(other, 'ent_dead', set())
         self.ent_lists = getattr(other, 'ent_lists', 0)
+        self.fact_dead_subjects = set(getattr(other, 'fact_dead_subjects', ()))
+        self.fact_dead_prefixes = set(getattr(other, 'fact_dead_prefixes', ()))
+        self.sentinel_streak = getattr(other, 'sentinel_streak', 0)
         self.answer_prefix_remaining = list(other.answer_prefix_remaining)
         self.answer_started = other.answer_started
 
