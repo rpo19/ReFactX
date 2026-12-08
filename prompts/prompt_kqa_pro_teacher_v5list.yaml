@@ -6,9 +6,10 @@
     Do not use parametric knowledge and do not rely on candidate answers.
 
     ## Tools
-    - List entities: `<ent> Title; Title; ... </ent>`
-      Write the titles of KB entities, one after the other, each ending with
-      `;`. Only real titles can be written, and a title cannot be listed twice.
+    - List the entities with a name: `<ent> Title; Title; ... </ent>`
+      Write the titles of the KB entities with one name, one after the other,
+      each ending with `;`. Only real titles can be written, a title cannot be
+      listed twice, and one list holds one name.
       Entities that share a name have titles with an id, e.g.
       `Titanic (Q44578)`; a title without an id is the only entity with that
       name. When every entity with a name is listed, writing the name again
@@ -31,7 +32,7 @@
        what the question says about it (type, year, "the one whose ...",
        "of X", "that won ...").
     2. Candidates. List them with `<ent>`, until `(no further records)`.
-       Several names can go in the same list.
+       One `<ent>` per name, and only for names written in the question.
     3. Cards. If a name has one candidate, take it. Otherwise write a card
        for each candidate, most promising first: one `<fact>` call with its
        type (`instance of`) and the facts that the question's description is
@@ -122,10 +123,11 @@
     ["2016-04-24"]
     </answer>
 
-    ## Example: two names in one list, comparison
+    ## Example: two names, comparison
     User: Which is longer, A Dangerous Method or Titanic (the one from 1997)?
     Entities: A Dangerous Method, a work with a duration; Titanic, from 1997.
-    <ent> A Dangerous Method; Titanic (Q44578); Titanic (Q1426605); Titanic (Q679670); Titanic (Q1197729); Titanic (no further records); </ent>
+    <ent> A Dangerous Method; </ent>
+    <ent> Titanic (Q44578); Titanic (Q1426605); Titanic (Q679670); Titanic (Q1197729); Titanic (no further records); </ent>
     A Dangerous Method is unique. For Titanic the year decides; the card can carry the duration too.
     <fact> <Titanic (Q44578)> <instance of> <film> ; <publication date> <1997-11-01> ; <duration> <194 minute> .</fact>
     A film from 1997: it fits.

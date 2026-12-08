@@ -130,27 +130,34 @@ def test_ent_lists_titles_without_repetition():
     state = State(tok)
     gen = EntityListGeneration(state, tok, 0, index)
     seq = feed(gen, tok, " Wonder Woman (Q1);")
-    # Q1 is listed: after "Wonder Woman (" only Q2
-    seq2 = feed(gen, tok, " Wonder Woman (", seq)
-    ok = allowed(gen, seq2)
-    assert tok.encode("Q2")[0] in ok and tok.encode("Q1")[0] not in ok
-    seq = feed(gen, tok, "Q2);", seq2)
-    # all homonyms listed: entering "(" gives "(no further records);"
+    # one name per list: only "Wonder Woman (" or </ent> can follow
+    assert allowed(gen, seq) == {tok.encode(" Wonder")[0], tok.encode(" </")[0]}
     seq = feed(gen, tok, " Wonder Woman (", seq)
     ok = allowed(gen, seq)
-    assert ok == {tok.encode("no")[0]}  # the system starts "no further records);"
-    seq = feed(gen, tok, " further records);", seq + [ok.pop()])
-    assert tok.encode(" </")[0] in allowed(gen, seq)
-    seq = finish(gen, seq + [tok.encode(" </")[0]])
+    assert ok == {tok.encode("Q2")[0]}  # Q1 is listed
+    seq = feed(gen, tok, "Q2);", seq)
+    # every homonym listed: starting the name again gives "(no further records);" and closes
+    seq = feed(gen, tok, " Wonder Woman", seq)
+    seq = finish(gen, feed(gen, tok, " (", seq))
     assert tok.decode(seq) == (" Wonder Woman (Q1); Wonder Woman (Q2); Wonder Woman (no further records);"
                                " </ent>\n")
     assert gen.items == ["Wonder Woman (Q1)", "Wonder Woman (Q2)", "Wonder Woman (no further records)"]
     assert state.tool_calls == 1
-    # a later <ent> in the same answer cannot list them again
+    # a later <ent> in the same answer: the other name is still there, the homonyms are done
     gen = EntityListGeneration(state, tok, 0, index)
     seq = feed(gen, tok, " Wonder Woman")
-    ok = allowed(gen, seq)
-    assert tok.encode(" Returns")[0] in ok and tok.encode(" (")[0] not in ok
+    assert tok.encode(" Returns")[0] in allowed(gen, seq)
+    seq = finish(gen, feed(gen, tok, " (", seq))
+    assert tok.decode(seq).endswith("(no further records); </ent>\n")
+
+
+def test_ent_unique_title_closes_the_list():
+    tok = Tok()
+    tok.encode(" </ent>\n")
+    index = build_name_index(["Rome", "Milan (Q1)", "Milan (Q2)"], tok, terminator=";")
+    gen = EntityListGeneration(State(tok), tok, 0, index)
+    seq = finish(gen, feed(gen, tok, " Rome;"))
+    assert tok.decode(seq) == " Rome; </ent>\n"
 
 
 def test_ent_needs_one_item_before_closing():
@@ -159,3 +166,25 @@ def test_ent_needs_one_item_before_closing():
     index = build_name_index(["Rome"], tok, terminator=";")
     gen = EntityListGeneration(State(tok), tok, 0, index)
     assert tok.encode(" </")[0] not in allowed(gen, [])
+
+
+def test_ent_relisting_a_unique_title_says_no_further_records():
+    tok = Tok()
+    tok.encode(" </ent>\n no further records")
+    index = build_name_index(["Rome", "Romeo"], tok, terminator=";")
+    state = State(tok)
+    finish(EntityListGeneration(state, tok, 0, index), feed(EntityListGeneration(state, tok, 0, index), tok, " Rome;"))
+    gen = EntityListGeneration(state, tok, 0, index)
+    seq = finish(gen, feed(gen, tok, " Rome"))
+    assert tok.decode(seq) == " Rome (no further records); </ent>\n"
+
+
+def test_ent_list_cap():
+    tok = Tok()
+    tok.encode(" </ent>\n")
+    index = build_name_index(["Rome", "Milan"], tok, terminator=";")
+    state = State(tok)
+    for _ in range(2):
+        EntityListGeneration(state, tok, 0, index, max_lists=2).constrain([], torch.zeros(1, V), 0)
+    gen = EntityListGeneration(state, tok, 0, index, max_lists=2)
+    assert tok.decode(finish(gen, [])) == " </ent>\n"

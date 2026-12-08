@@ -377,7 +377,7 @@ def main(config_path, flush_output, no_cuda):
                 from refactx.entities import EntityListGeneration, Neo4jEntityLookup, build_name_index
                 el = dict(cfg["entity_list"])
                 pattern = el.pop("pattern", "<ent>")
-                gen_args = {k: el.pop(k) for k in ("max_items", "sentinel") if k in el}
+                gen_args = {k: el.pop(k) for k in ("max_items", "sentinel", "one_name", "max_lists") if k in el}
                 label_index = build_name_index(Neo4jEntityLookup(**el).labels(), tokenizer, terminator=";")
                 constrained_processor.add_pattern(pattern, EntityListGeneration,
                                                   label_index=label_index, **gen_args)

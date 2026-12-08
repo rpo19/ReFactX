@@ -646,6 +646,7 @@ class PatternConstrainedState():
         self.tool_calls = 0
         self.ent_cache = DictIndex()  # names already looked up with <ent> (refactx.entities)
         self.ent_dead = set()  # <ent> branches answered with "no further records"
+        self.ent_lists = 0
         self.answer_prefix_remaining = []
         self.answer_started = False
 
@@ -704,6 +705,7 @@ class PatternConstrainedState():
         self.tool_calls = 0
         self.ent_cache = DictIndex()  # names already looked up with <ent> (refactx.entities)
         self.ent_dead = set()
+        self.ent_lists = 0
         self.answer_prefix_remaining = []
         self.answer_started = False
         if clear_patterns:
@@ -738,6 +740,7 @@ class PatternConstrainedState():
         self.tool_calls = other.tool_calls
         self.ent_cache = deepcopy(other.ent_cache) if copy else other.ent_cache
         self.ent_dead = set(getattr(other, 'ent_dead', ())) if copy else getattr(other, 'ent_dead', set())
+        self.ent_lists = getattr(other, 'ent_lists', 0)
         self.answer_prefix_remaining = list(other.answer_prefix_remaining)
         self.answer_started = other.answer_started
 

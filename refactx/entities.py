@@ -169,10 +169,16 @@ class EntityListGeneration(PatternConstrainedGeneration):
     all listed is still offered, and entering it yields ``(no further records)``
     (e.g. after ``Wonder Woman (`` once every homonym is listed).  The model
     closes the list with ``</ent>``; nothing is added by the system.
+
+    With ``one_name`` (default) a list enumerates one name: after the first
+    title only titles with the same name can follow (the name is forced up to
+    ``(``), so the list cannot drift to unrelated titles; a title without a
+    ``(Qid)`` is unique and closes the list.  When every homonym is listed,
+    starting the name again yields ``Name (no further records);`` and closes.
     """
 
     def __init__(self, state, tokenizer, start_idx, label_index, eot=" </ent>\n", max_items=12,
-                 sentinel=True):
+                 sentinel=True, one_name=True, max_lists=4):
         super().__init__(state, tokenizer, start_idx)
         self.index = label_index
         self.max_items = max_items
@@ -183,6 +189,12 @@ class EntityListGeneration(PatternConstrainedGeneration):
         self.item_start: int | None = 0
         self.items: list[str] = []
         self.prev_exhausted: set[int] = set()
+        self.one_name = one_name
+        self.name_prefix: list[int] | None = None  # tokens of "Name (" after the first title
+        # at most max_lists <ent> lists per answer (lists of unrelated titles are a
+        # failure mode); further <ent> calls are closed at once
+        self.max_lists = max_lists
+        self._counted = False
 
     def __deepcopy__(self, memo):
         clone = self.__class__.__new__(self.__class__)
@@ -215,6 +227,26 @@ class EntityListGeneration(PatternConstrainedGeneration):
             else:
                 self.item_start = None  # next item starts after the forced text
 
+    def _set_name_prefix(self, item):
+        """Tokens of the first title up to and including ``(`` of its ``(Qid)``."""
+        text = self._tok().decode(item)
+        self.name_prefix = []
+        if re.search(r" \(Q\d+\);?$", text):
+            for j in range(1, len(item) + 1):
+                if self._tok().decode(item[:j]).endswith("("):
+                    self.name_prefix = list(item[:j])
+                    break
+
+    def _sentinel(self, item, words, mask, mask_idx):
+        text = self._tok().decode(item)
+        self.items.append((text.strip() + words.strip()).rstrip(";"))
+        self.prev_exhausted = set()
+        ids = self._tok().encode(words, add_special_tokens=False)
+        if self.one_name:  # every homonym is listed: the list is complete
+            self.state.tool_calls += 1
+            return self._force(ids + self.eot, mask, mask_idx, then_done=True)
+        return self._force(ids, mask, mask_idx)
+
     def constrain(self, sequence, mask, mask_idx):
         seq = list(sequence)
         if self.emit:
@@ -222,6 +254,12 @@ class EntityListGeneration(PatternConstrainedGeneration):
         if self.item_start is None:
             self.item_start = len(seq)
         item = seq[self.item_start:]
+        if not self._counted:
+            self._counted = True
+            lists = getattr(self.state, "ent_lists", 0)
+            setattr(self.state, "ent_lists", lists + 1)
+            if self.max_lists is not None and lists >= self.max_lists:
+                return self._force(self.eot, mask, mask_idx, then_done=True)
         if item and self.eot and item == self.eot[:1]:  # the model closed the list
             self.state.tool_calls += 1
             if len(self.eot) > 1:
@@ -241,9 +279,11 @@ class EntityListGeneration(PatternConstrainedGeneration):
                 dead = set()
                 setattr(self.state, "ent_dead", dead)
             dead.add(tuple(item))
-            self.items.append((text.strip() + words.strip()).rstrip(";"))
-            self.prev_exhausted = set()
-            return self._force(self._tok().encode(words, add_special_tokens=False), mask, mask_idx)
+            return self._sentinel(item, words, mask, mask_idx)
+        prefix = self.name_prefix if self.one_name and self.items else None
+        if prefix is not None and item and len(item) < len(prefix):
+            mask[mask_idx, prefix[len(item)]] = 0  # the same name
+            return
         try:
             possible, _ = self.index.next_tokens(item)
         except Exception:
@@ -251,6 +291,9 @@ class EntityListGeneration(PatternConstrainedGeneration):
         if item and not possible:  # a title is complete (it ends with ";")
             cache.add(item, new_leaf=True)
             self.items.append(self._tok().decode(item).strip().rstrip(";"))
+            if self.one_name and len(self.items) == 1:
+                self._set_name_prefix(item)
+            prefix = self.name_prefix if self.one_name else None
             self.item_start, item = len(seq), []
             possible, _ = self.index.next_tokens([])
         visited = {}
@@ -260,7 +303,20 @@ class EntityListGeneration(PatternConstrainedGeneration):
             except Exception:
                 visited = {}
         live = {t for t, n in possible.items() if n - visited.get(t, 0) > 0}
-        exhausted = {t for t, n in possible.items() if n - visited.get(t, 0) == 0}
+        # a listed title cannot be completed again: its last token is not offered,
+        # so "Name" ends in "Name (no further records);" rather than "Name; (...)"
+        exhausted_end = set()
+        for t, n in possible.items():
+            if n - visited.get(t, 0) == 0:
+                try:
+                    if not self.index.next_tokens(item + [t])[0]:
+                        exhausted_end.add(t)
+                except Exception:
+                    pass
+        if prefix is not None and item == prefix and not live:
+            # "Name (" with every homonym listed
+            return self._sentinel(item, "no further records);", mask, mask_idx)
+        exhausted = {t for t, n in possible.items() if n - visited.get(t, 0) == 0} - exhausted_end
         # as <fact> offers exhausted subjects but only live objects: a listed branch is
         # offered (to answer "no further records") only within the bare name, never
         # inside the "(Qid)" part, so a listed title cannot be started again
@@ -269,12 +325,21 @@ class EntityListGeneration(PatternConstrainedGeneration):
         self.prev_exhausted = exhausted if use_exhausted else set()
         offer = live | (exhausted if use_exhausted else set())
         if not item:
-            if len(self.items) >= self.max_items or not live:
+            if len(self.items) >= self.max_items or not live or prefix == []:
                 return self._close(mask, mask_idx)
+            if prefix:
+                offer = {prefix[0]}
+                self.prev_exhausted = set()  # "no further records" is decided at "Name ("
             if self.items and self.eot:
                 offer.add(self.eot[0])
         dead = getattr(self.state, "ent_dead", None) or ()
         offer = [t for t in offer if 0 <= t < mask.shape[-1] and tuple(item + [t]) not in dead]
+        if not offer:  # nothing left to write
+            if item:
+                text = self._tok().decode(item)
+                return self._sentinel(item, "no further records);" if text.endswith("(")
+                                      else " (no further records);", mask, mask_idx)
+            return self._close(mask, mask_idx)
         mask[mask_idx, offer] = 0
 
     def _close(self, mask, mask_idx):
