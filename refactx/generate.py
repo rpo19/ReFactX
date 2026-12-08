@@ -1003,6 +1003,10 @@ class ConstrainedLogitsProcessor(LogitsProcessor):
             if self.parallel_workers > 1 else None
         )
         self._mask_matrix_buffer = None
+        # (state attribute, cap, opener token ids, blocked token id): once
+        # getattr(state, attr) >= cap, the blocked token cannot follow an opener
+        # (e.g. no "ent" after "<" once <ent> was used max_lists times)
+        self.pattern_caps = []
         self._attach_callbacks()
 
     def _attach_callbacks(self):
@@ -1098,6 +1102,20 @@ class ConstrainedLogitsProcessor(LogitsProcessor):
             beam_i = self.states.get_beam_idx(i)
             self.states[batch_idx, beam_i].input_ids = input_ids[i].tolist()[:-1]
 
+    def cap_pattern(self, attr, cap, opener_texts, blocked_text):
+        """Forbid a tool marker once ``state.<attr>`` reaches ``cap``."""
+        openers = {i for t in opener_texts for i in self._encode(t)[-1:]}
+        blocked = self._encode(blocked_text)
+        if len(blocked) == 1:
+            self.pattern_caps.append((attr, cap, openers, blocked[0]))
+
+    def _capped_tokens(self, state):
+        if not self.pattern_caps or not state.input_ids:
+            return []
+        last = state.input_ids[-1]
+        return [b for attr, cap, openers, b in self.pattern_caps
+                if last in openers and getattr(state, attr, 0) >= cap]
+
     def apply_row(self, state, sequence, row):
         """Apply the constraint or budget mask for one state to one score row, in place.
 
@@ -1111,6 +1129,8 @@ class ConstrainedLogitsProcessor(LogitsProcessor):
             state.active_generation.constrain(sequence[start:], mask, 0)
             row.add_(mask[0])
             return
+        for blocked in self._capped_tokens(state):
+            row[blocked] = -math.inf
         action = self._retrieval_budget_action(state)
         if action is None:
             return
@@ -1206,6 +1226,8 @@ class ConstrainedLogitsProcessor(LogitsProcessor):
             if state.is_constrained():
                 constrained_rows.append((i, state))
             else:
+                for blocked in self._capped_tokens(state):
+                    scores[i, blocked] = -math.inf
                 action = self._retrieval_budget_action(state)
                 if action is not None:
                     budget_rows.append((i, action))

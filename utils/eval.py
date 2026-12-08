@@ -381,6 +381,9 @@ def main(config_path, flush_output, no_cuda):
                 label_index = build_name_index(Neo4jEntityLookup(**el).labels(), tokenizer, terminator=";")
                 constrained_processor.add_pattern(pattern, EntityListGeneration,
                                                   label_index=label_index, **gen_args)
+                if gen_args.get("max_lists", 4) is not None:  # no more <ent> after the cap
+                    constrained_processor.cap_pattern("ent_lists", gen_args.get("max_lists", 4),
+                                                      ["<", " <", "\n<"], "ent")
                 print(f"Entity list {pattern}: {el} {gen_args}")
             if cfg.get("entity_lookup"):
                 # <ent> Name -> list of KB entities with that name (refactx/entities.py)
