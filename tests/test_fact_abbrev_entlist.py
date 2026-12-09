@@ -230,3 +230,24 @@ def test_sentinel_does_not_exhaust_live_siblings():
     seq = finish(gen, feed(gen, tok, " <A (Q1)> <s> <z> ."))
     assert state.facts[-1] == " <A (Q1)> <s> <z> ."
     assert state.sentinel_streak == 0
+
+
+def test_exhausted_relations_not_offered():
+    tok = Tok()
+    tok.encode(" </fact>\n ; , no further records")
+    state = State(tok)
+    index = DictIndex()
+    for f in FACTS:
+        index.add(tok.encode(f))
+    mk = lambda: FactGeneration(state, tok, 0, index, eot=" </fact>\n", abbrev=True, exhausted_relations=False)
+    gen = mk()
+    finish(gen, feed(gen, tok, " <A (Q1)> <r> <x> , <y> ."))
+    gen = mk()
+    ok = allowed(gen, feed(gen, tok, " <A (Q1)> <"))
+    assert tok.encode("s")[0] in ok and tok.encode("r")[0] not in ok
+    gen = mk()
+    finish(gen, feed(gen, tok, " <A (Q1)> <s> <z> ."))
+    # nothing left on the subject: the sentinel right after it
+    gen = mk()
+    seq = finish(gen, feed(gen, tok, " <A"))
+    assert "no further records" in tok.decode(seq)

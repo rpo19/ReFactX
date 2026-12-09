@@ -76,9 +76,13 @@ class FactGeneration(PatternConstrainedGeneration):
     def __init__(self, state, tokenizer, start_idx,
                  index, sentinel=True, sentinel_text=None,
                  avoid_duplicates=True, eot='\n', fact_format='angle',
-                 abbrev=False, max_block_facts=10):
+                 abbrev=False, max_block_facts=10, exhausted_relations=True):
         super().__init__(state, tokenizer, start_idx)
         self.index = index
+        # False: at relation level only relations with unseen facts are offered
+        # (as for objects); the relation-level sentinel then fires only when the
+        # subject has nothing left.
+        self.exhausted_relations = exhausted_relations
         # RDF (Turtle) abbreviations inside one <fact> block: where a fact can end,
         # " ;" goes on with the same subject and " ," with the same subject and
         # relation; each abbreviated fact is matched against the trie as the full
@@ -381,6 +385,8 @@ class FactGeneration(PatternConstrainedGeneration):
         at_or_past_object, _ = self._structural_flags(sequence)
 
         if at_or_past_object:
+            offer_keys = list(live.keys())
+        elif exhausted and not self.exhausted_relations and self._subject_key(sequence) is not None:
             offer_keys = list(live.keys())
         elif exhausted and self._subject_key(sequence) in getattr(state, 'fact_dead_subjects', ()):
             # this subject already gave "no further records": its exhausted

@@ -370,6 +370,7 @@ def main(config_path, flush_output, no_cuda):
                 max_tool_calls=cfg.get('max_tool_calls'),
                 fact_format=cfg.get('fact_format', 'angle'),
                 **({'abbrev': True} if cfg.get('fact_abbrev') else {}),
+                **({'exhausted_relations': False} if cfg.get('fact_exhausted_relations') is False else {}),
             )
             constrained_processor = logits_processor_list[0]
             if cfg.get("max_sentinel_streak"):
