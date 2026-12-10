@@ -227,3 +227,14 @@ def test_neo4j_matches_the_trie_facts(neo4j_kqa):
     assert kg.qualifiers("Dublin", "population", "553165") == {"point in time": ["2016-04-24"]}
     assert "Titanic (Q44578)" in kg.objects("James Cameron (Q42574)", "director", "<--")
     assert set(kg.homonyms("Titanic")) >= {"Titanic (Q44578)", "Titanic (Q1197729)"}
+
+
+def test_count_offered_once_per_relation(tok, res):
+    st = State()
+    run(res, tok, "Dublin -- population --> #", st)
+    st.input_ids = [tok.encode("`", add_special_tokens=False)[0]]
+    gen = GraphSpanGeneration(st, tok, 0, res)
+    seq = tok.encode("Dublin -- population -->", add_special_tokens=False)
+    for i in range(len(seq)):
+        allowed(gen, seq[:i], len(tok))
+    assert tok.encode(" #", add_special_tokens=False)[0] not in allowed(gen, seq, len(tok))

@@ -224,7 +224,9 @@ class TickSpanGeneration(PatternConstrainedGeneration):
             # a bare name shared by several entities: "Name |" lists them
             extra.add(self.PIPE)
         elif (level == 2 and self.count_enabled and self.HASH is not None
-              and virtual[-1] in self.ARROWS):
+              and virtual[-1] in self.ARROWS
+              and self._decode(virtual).strip() not in {t for t, _ in getattr(self.state, "tick_counts", ())}):
+            # a count is offered once per subject-relation (repeated counts looped in few-shot runs)
             extra.add(self.HASH)
         extra.discard(None)
         for t in extra:

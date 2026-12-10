@@ -302,7 +302,8 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             if not self._unvisited(s, r, d):
                 return [Opt(b"", ("force", SENTINEL), (("sentinel",),))]
             opts = [Opt(b"", ("obj", s, r, d), ())]
-            if self.count_enabled:
+            if self.count_enabled and not any(c[:3] == (s, r, d) for c in self.kgs["counts"]):
+                # once per subject-relation: repeated counts looped in few-shot runs
                 opts.append(Opt(b" #", ("count", s, r, d), ()))
             return opts
         if phase == "OBJ":
