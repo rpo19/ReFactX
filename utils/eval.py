@@ -373,6 +373,20 @@ def main(config_path, flush_output, no_cuda):
                 **({'exhausted_relations': False} if cfg.get('fact_exhausted_relations') is False else {}),
             )
             constrained_processor = logits_processor_list[0]
+            if cfg.get("fact_format") == "tick":
+                # one-line code spans: `Title`, `T1 | T2`, `S -- r --> O ; r2 --> O2`, `S -- r --> #`
+                from refactx.tick import (TickSpanGeneration, tick_free_block_ids, tick_label_index,
+                                          tick_qualifier_index, tick_trigger_ids)
+                triples_path = cfg["index_rules"]["triples"]
+                label_index, _labels = tick_label_index(triples_path, tokenizer)
+                tick_args = dict(cfg.get("tick", {}))
+                constrained_processor.clear_patterns()
+                constrained_processor.add_pattern(
+                    "`", TickSpanGeneration, trigger_ids=tick_trigger_ids(tokenizer),
+                    index=index, label_index=label_index,
+                    qual_index=tick_qualifier_index(triples_path, tokenizer), **tick_args)
+                constrained_processor.block_in_free_text(tick_free_block_ids(tokenizer))
+                print(f"tick spans: {len(_labels):,} titles, {tick_args}")
             if cfg.get("max_sentinel_streak"):
                 # after N <fact> calls in a row that found only "no further records",
                 # no more <fact>: the model has to answer (or use another tool)

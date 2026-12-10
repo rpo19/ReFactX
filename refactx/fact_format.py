@@ -258,11 +258,146 @@ def _split_top(text):
     return parts, seps
 
 
-FORMATS = {"angle": AngleFormat(), "arrow": ArrowFormat(), "dash": DashFormat()}
+class TickFormat:
+    """A fact is a one-line code span: ``S -- r --> O`` and, for the inverse
+    view, ``O -- r <-- S``; a qualifier extends the fact it qualifies::
+
+        `Titanic (Q44578) -- director --> James Cameron (Q42574)`
+        `James Cameron (Q42574) -- director <-- Titanic (Q44578)`
+        `Dublin -- population --> 553165 @ point in time --> 2016-04-24`
+
+    The opening backtick is written by the model (it starts the span); the
+    closing one ends every trie entry, so facts are stored without a leading
+    space and end with ``"`"`` instead of `` .``.  As in the dash format the
+    direction is chosen after the relation (`` -->`` / `` <--``).  A statement
+    node (the subject of a qualifier) is the fact itself, ``S -- r --> O``.
+    ``" --"``, ``" -->"``, ``" <--"``, ``" @"`` and ``"`"`` are single Qwen3 tokens.
+    """
+    name = "tick"
+    LINK = " --"
+    FORWARD, BACKWARD = " -->", " <--"
+    separators = (FORWARD, BACKWARD)
+    QUAL = " @"
+    END = "`"
+    trie_prefix = ""
+    sentinel_object = f" {SENTINEL_WORDS}`"
+    sentinel_prefix = f" {SENTINEL_WORDS}`"
+
+    @staticmethod
+    def escape_name(name: str) -> str:
+        name = ArrowFormat.escape_name(name)
+        name = name.replace("`", "'").replace(" | ", " / ").replace("|", "/")
+        name = name.replace(" -- ", " – ").replace("-->", "→").replace("<--", "←")
+        name = name.replace(" @ ", " at ")
+        return name[:-3] + " –" if name.endswith(" --") else name
+
+    def render(self, s, r, o):
+        if self.is_statement(s):
+            return f"{s} @ {r} --> {o}`"
+        return f"{s} -- {r} --> {o}`"
+
+    def render_inverse(self, s, r, o, inverse_name=None):
+        return f"{o} -- {r} <-- {s}`"
+
+    def statement(self, s, r, o):
+        return f"{s} -- {r} --> {o}"
+
+    @staticmethod
+    def is_statement(node: str) -> bool:
+        return _split_tick(node) is not None
+
+    def statement_parts(self, node):
+        parsed = _split_tick(node)
+        if parsed is None:
+            return None
+        s, r, sep, o = parsed
+        return (s, r, o) if sep == "-->" else (o, r, s)
+
+    def parse(self, line):
+        line = line.strip()
+        if line.startswith("`"):
+            line = line[1:]
+        if not line.endswith("`"):
+            return None
+        body = line[:-1]
+        at = _find_top(body, " @ ")
+        if at is not None:
+            main, qual = body[:at], body[at + 3:]
+            if _split_tick(main) is None or " --> " not in qual:
+                return None
+            q, v = qual.split(" --> ", 1)
+            return main, q, v, False
+        parsed = _split_tick(body)
+        if parsed is None:
+            return None
+        s, r, sep, o = parsed
+        return (s, r, o, False) if sep == "-->" else (o, r, s, True)
+
+    def find_facts(self, text):
+        out = []
+        for chunk in re.findall(r"`([^`\n]+)`", text):
+            parsed = self.parse(chunk + "`")
+            if parsed:
+                out.append(parsed[:3])
+        return out
+
+    @staticmethod
+    def structure(text):
+        """Completed components (depth 0): `` --`` after the subject, then the arrow."""
+        depth, count = 0, 0
+        for i, char in enumerate(text):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth = max(depth - 1, 0)
+            elif depth == 0 and char == " ":
+                nxt = text[i + 1:i + 4]
+                if count == 0 and nxt[:2] == "--" and nxt[2:3] in ("", " "):
+                    count = 1
+                elif count == 1 and nxt in ("-->", "<--"):
+                    count = 2
+        return count, False
+
+    def in_object(self, text):
+        return self.structure(text)[0] >= 2
+
+
+def _find_top(text, needle):
+    depth = 0
+    for i, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif depth == 0 and text.startswith(needle, i):
+            return i
+    return None
+
+
+def _split_tick(text):
+    """``(S, r, '-->' | '<--', O)`` for ``S -- r --> O`` / ``S -- r <-- O`` at depth 0, else None."""
+    depth, link = 0, None
+    for i, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif depth == 0:
+            if link is None and text.startswith(" -- ", i):
+                link = i
+            elif link is not None and text[i:i + 5] in (" --> ", " <-- "):
+                o = text[i + 5:]
+                if " @ " in o:
+                    return None
+                return text[:link], text[link + 4:i], text[i + 1:i + 4], o
+    return None
+
+
+FORMATS = {"angle": AngleFormat(), "arrow": ArrowFormat(), "dash": DashFormat(), "tick": TickFormat()}
 
 
 def get_format(fmt="angle"):
-    if isinstance(fmt, (AngleFormat, ArrowFormat)):
+    if isinstance(fmt, (AngleFormat, ArrowFormat, TickFormat)):
         return fmt
     try:
         return FORMATS[fmt or "angle"]

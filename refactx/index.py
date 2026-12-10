@@ -280,7 +280,13 @@ class Index():
         for sequence in nested_token_ids:
             self.add(sequence)
 
-    def tokenize_triples(self, add_special_tokens=False, batch_size=100):
+    def tokenize_triples(self, add_special_tokens=False, batch_size=100, split_suffix=None):
+        """Tokenize ``verbalized_triples`` into the trie.  With ``split_suffix`` a
+        line ending with it is tokenized without it and the suffix tokens are
+        appended, so the terminator is always its own token (e.g. the closing
+        backtick of the tick format, which Qwen otherwise merges into ``)`` + backtick)."""
+        tok = self.tokenizer.tokenizer if isinstance(self.tokenizer, ProcessorMixin) else self.tokenizer
+        suffix_ids = (tok.encode(split_suffix, add_special_tokens=False) if split_suffix else None)
         for batch_start in trange(0, len(self.verbalized_triples), batch_size):
             batch_end = batch_start + batch_size
             if batch_end >= len(self.verbalized_triples):
@@ -289,10 +295,12 @@ class Index():
             batch = self.verbalized_triples[batch_start:batch_end]
             if self.tokenizer is None:
                 raise ValueError('tokenizer must be set before tokenizing triples.')
-            elif isinstance(self.tokenizer, ProcessorMixin):
-                ids = self.tokenizer.tokenizer(text=batch, add_special_tokens=add_special_tokens)['input_ids']
-            else:
-                ids = self.tokenizer(text=batch, add_special_tokens=add_special_tokens)['input_ids']
+            if suffix_ids:
+                ends = [line.endswith(split_suffix) for line in batch]
+                batch = [line[:-len(split_suffix)] if e else line for line, e in zip(batch, ends)]
+            ids = tok(text=batch, add_special_tokens=add_special_tokens)['input_ids']
+            if suffix_ids:
+                ids = [i + suffix_ids if e else i for i, e in zip(ids, ends)]
 
             self.batch_append(ids)
 

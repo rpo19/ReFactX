@@ -38,6 +38,9 @@ class PatternConfig:
     pattern: str
     generation_class: Type
     config: dict = field(default_factory=dict)
+    # if set, the pattern fires when the last token is one of these ids (e.g. the
+    # tokens that are an opening backtick), instead of on the decoded text
+    trigger_ids: frozenset | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -76,9 +79,15 @@ class FactGeneration(PatternConstrainedGeneration):
     def __init__(self, state, tokenizer, start_idx,
                  index, sentinel=True, sentinel_text=None,
                  avoid_duplicates=True, eot='\n', fact_format='angle',
-                 abbrev=False, max_block_facts=10, exhausted_relations=True):
+                 abbrev=False, max_block_facts=10, exhausted_relations=True, qual_index=None):
         super().__init__(state, tokenizer, start_idx)
         self.index = index
+        # tick format: qualifier lines (``S -- r --> O @ q --> v``) share the
+        # prefix of their fact.  While objects are enumerated with ``,`` they are
+        # not counted, so an object whose fact is listed is exhausted and the
+        # enumeration ends in "no further records".
+        self.qual_index = qual_index
+        self._enumerating = False
         # False: at relation level only relations with unseen facts are offered
         # (as for objects); the relation-level sentinel then fires only when the
         # subject has nothing left.
@@ -234,7 +243,8 @@ class FactGeneration(PatternConstrainedGeneration):
 
     def _abbrev_tokens(self):
         if not hasattr(self, '_abbrev_ids'):
-            self._abbrev_ids = (self._encode1(' .'), self._encode1(' ;'), self._encode1(' ,'))
+            end = getattr(self.fact_format, 'END', None)
+            self._abbrev_ids = (self._encode1(end or ' .'), self._encode1(' ;'), self._encode1(' ,'))
         return self._abbrev_ids
 
     def _prefix(self, fact, level):
@@ -258,6 +268,7 @@ class FactGeneration(PatternConstrainedGeneration):
                 self.state.cache_add(fact, self.start_idx)
                 self._block_facts += 1
                 level = 1 if seq[-1] == semi else 2
+                self._enumerating = level == 2
                 self._base, self._seg = self._prefix(fact, level), len(seq)
                 self._at_or_past_object, self._in_object = level >= 2, False
                 self.prev_exhausted = set()
@@ -345,6 +356,17 @@ class FactGeneration(PatternConstrainedGeneration):
         # check above catches when the model enters a dead end.
         live = {}
         exhausted = {}
+        if self.qual_index is not None and self._enumerating and possible_tokens:
+            try:
+                qual_next, _ = self.qual_index.next_tokens(sequence)
+            except Exception:
+                qual_next = {}
+            if qual_next:
+                possible_tokens = {t: n - qual_next.get(t, 0) for t, n in possible_tokens.items()
+                                   if n - qual_next.get(t, 0) > 0}
+                if not possible_tokens:  # only qualifiers are left: no further objects
+                    self._begin_sentinel(mask, mask_idx, sequence=sequence)
+                    return
         if self.avoid_duplicates:
             visited_tokens = {}
             try:
@@ -867,11 +889,14 @@ class PatternConstrainedState():
         # If a generation is active, check for completion
         if self.active_generation:
             if self.active_generation.done:
-                self.active_generation.on_complete()
-                self.generation_history.append(self.active_generation)
+                gen = self.active_generation
+                gen.on_complete()
+                self.generation_history.append(gen)
                 self.active_generation = None
                 self.end_of_triple_reset()
-                self.token_ids = []
+                # a generation that ends on a free step (the token after it is
+                # already free text) keeps that token for pattern detection
+                self.token_ids = [new_token] if getattr(gen, 'keep_last_token', False) else []
             else:
                 return
 
@@ -882,6 +907,11 @@ class PatternConstrainedState():
         # this is intentional.
         text = self._decode_recent()
         for config in self.patterns:
+            if config.trigger_ids is not None:
+                if self.token_ids and self.token_ids[-1] in config.trigger_ids:
+                    self._activate_generation(config)
+                    break
+                continue
             pattern = config.pattern.lower() if self.ignore_case else config.pattern
             if text.endswith(pattern):
                 self._activate_generation(config)
@@ -1093,6 +1123,7 @@ class ConstrainedLogitsProcessor(LogitsProcessor):
                 encoded = self._encode(marker)
                 if encoded:
                     ids.add(encoded[0])
+            ids |= set(getattr(self, 'extra_tool_block_ids', ()))
             self._tool_block_ids_cache = sorted(ids)
         return self._tool_block_ids_cache
 
@@ -1120,8 +1151,18 @@ class ConstrainedLogitsProcessor(LogitsProcessor):
             return ('block', None)
         return None
 
-    def add_pattern(self, pattern, generation_class, **config):
-        cfg = PatternConfig(pattern=pattern, generation_class=generation_class, config=config)
+    def clear_patterns(self):
+        self.pattern_configs = []
+        for batch in self.states.states:
+            for state in batch:
+                state.patterns = []
+
+    def add_pattern(self, pattern, generation_class, trigger_ids=None, **config):
+        cfg = PatternConfig(pattern=pattern, generation_class=generation_class, config=config,
+                            trigger_ids=frozenset(trigger_ids) if trigger_ids is not None else None)
+        if trigger_ids is not None:
+            self.extra_tool_block_ids = set(getattr(self, 'extra_tool_block_ids', ())) | set(trigger_ids)
+            self._tool_block_ids_cache = None
         self.pattern_configs.append(cfg)
         for batch in self.states.states:
             for state in batch:
@@ -1167,12 +1208,18 @@ class ConstrainedLogitsProcessor(LogitsProcessor):
         if len(blocked) == 1:
             self.pattern_caps.append((attr, cap, openers, blocked[0]))
 
+    def block_in_free_text(self, ids):
+        """Tokens never allowed outside a constrained span (e.g. tokens that merge a
+        backtick with other characters: they would open a span the trie never sees)."""
+        self.free_block_ids = sorted(set(getattr(self, 'free_block_ids', ())) | set(ids))
+
     def _capped_tokens(self, state):
+        free_block = getattr(self, 'free_block_ids', None) or []
         if not self.pattern_caps or not state.input_ids:
-            return []
+            return list(free_block)
         last = state.input_ids[-1]
-        return [b for attr, cap, openers, b in self.pattern_caps
-                if last in openers and getattr(state, attr, 0) >= cap]
+        return list(free_block) + [b for attr, cap, openers, b in self.pattern_caps
+                                   if last in openers and getattr(state, attr, 0) >= cap]
 
     def apply_row(self, state, sequence, row):
         """Apply the constraint or budget mask for one state to one score row, in place.

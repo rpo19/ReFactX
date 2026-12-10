@@ -175,6 +175,7 @@ def build_rules_index(base_index, triples_path, rules_path, tokenizer, prefix=" 
     from (``.txt`` or ``.txt.gz``, one fact per line in ``fact_format``).
     """
     fmt = get_format(fact_format)
+    prefix = getattr(fmt, "trie_prefix", prefix)
     rules = load_rules(rules_path)
     triples = list(_read_triples(triples_path, fmt))
     views = []
@@ -188,7 +189,7 @@ def build_rules_index(base_index, triples_path, rules_path, tokenizer, prefix=" 
         view = DictIndex()
         view.set_tokenizer(tokenizer)
         view.verbalized_triples = [prefix + line for line in lines]
-        view.tokenize_triples(batch_size=10_000)
+        view.tokenize_triples(batch_size=10_000, split_suffix=getattr(fmt, "END", None))
         view.clean()
         views.append(view)
         view.inverse_relations = chosen

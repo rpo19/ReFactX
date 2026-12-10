@@ -66,6 +66,7 @@ def count_lines(path: Path) -> int:
     help="PostgreSQL URL. Defaults to POSTGRES_CONNECTION or POSTGRES_BASE_URL.",
 )
 @click.option("--prefix", default=" ", show_default=True)
+@click.option("--split-suffix", default=None, help="terminator tokenized on its own (tick format: a backtick)")
 @click.option("--rootkey", default=-100, show_default=True)
 @click.option("--switch-parameter", default=7, show_default=True)
 @click.option("--batch-size", default=1_000_000, show_default=True)
@@ -73,7 +74,7 @@ def count_lines(path: Path) -> int:
 @click.option("--count-leaves", is_flag=True, default=False)
 @click.option("--debug", is_flag=True, default=False)
 def main(triples: Path, backend: str, table_name: str, output: Path | None,
-         model_name: str, postgres_connection: str | None, prefix: str,
+         model_name: str, postgres_connection: str | None, prefix: str, split_suffix: str | None,
          rootkey: int, switch_parameter: int, batch_size: int,
          tokenizer_batch_size: int, count_leaves: bool, debug: bool):
     load_dotenv()
@@ -98,7 +99,7 @@ def main(triples: Path, backend: str, table_name: str, output: Path | None,
                 prefix + line.rstrip("\n") for line in fd
             ]
         click.echo(f"Tokenizing {total:,} triples for local index")
-        index.tokenize_triples(batch_size=tokenizer_batch_size)
+        index.tokenize_triples(batch_size=tokenizer_batch_size, split_suffix=split_suffix)
         save_local_index(
             index,
             output,

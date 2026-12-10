@@ -191,6 +191,9 @@ def _nodes(fmt, label):
     if fmt.name == "angle" and " | " in label:
         parts = label.split(" | ")
         return [parts[0], parts[-1]]
+    if hasattr(fmt, "statement_parts") and fmt.is_statement(label):
+        inner = fmt.statement_parts(label)
+        return [inner[0], inner[2]] if inner else []
     if fmt.name != "angle" and fmt.is_statement(label):
         inner = fmt.parse(label[1:-1] + " .")
         return [inner[0], inner[2]] if inner else []

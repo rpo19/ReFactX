@@ -63,7 +63,7 @@ def main():
     parser.add_argument("source")
     parser.add_argument("output")
     parser.add_argument("--limit", type=int, default=None)
-    parser.add_argument("--format", choices=["arrow", "dash"], default="arrow")
+    parser.add_argument("--format", choices=["arrow", "dash", "tick"], default="arrow")
     parser.add_argument("--no-statements", action="store_true",
                         help="the dump has no statement nodes (Wikidata): keep ' | ' inside names")
     args = parser.parse_args()
