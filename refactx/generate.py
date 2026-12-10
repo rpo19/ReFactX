@@ -41,6 +41,10 @@ class PatternConfig:
     # if set, the pattern fires when the last token is one of these ids (e.g. the
     # tokens that are an opening backtick), instead of on the decoded text
     trigger_ids: frozenset | None = None
+    # if set, the pattern also fires when its last characters are merged with
+    # the following text in one token (Qwen: "<ent" + ">A"); the text after the
+    # pattern is left in ``state.bridge_tail`` for the generation to consume
+    bridge: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -874,6 +878,20 @@ class PatternConstrainedState():
             text = text.lower()
         return text
 
+    def _bridge_open(self, text, pattern):
+        """The pattern ends inside the last token, which also carries more text."""
+        raw = self.tokenizer.decode(self.token_ids[-1:])
+        last = raw.lower() if self.ignore_case else raw  # ``text`` is lowercased too
+        if not last or not text.endswith(last):
+            return False
+        head = text[:len(text) - len(last)]
+        for k in range(len(pattern)):
+            rest = pattern[k:]
+            if head.endswith(pattern[:k]) and last.startswith(rest) and len(last) > len(rest):
+                self.bridge_tail = raw[len(rest):]
+                return True
+        return False
+
     def _activate_generation(self, config: PatternConfig):
         start_idx = self.get_cursor()
         self.active_generation = config.generation_class(
@@ -918,6 +936,10 @@ class PatternConstrainedState():
                 continue
             pattern = config.pattern.lower() if self.ignore_case else config.pattern
             if text.endswith(pattern):
+                self.bridge_tail = ""
+                self._activate_generation(config)
+                break
+            if config.bridge and self._bridge_open(text, pattern):
                 self._activate_generation(config)
                 break
 
@@ -1161,9 +1183,10 @@ class ConstrainedLogitsProcessor(LogitsProcessor):
             for state in batch:
                 state.patterns = []
 
-    def add_pattern(self, pattern, generation_class, trigger_ids=None, **config):
+    def add_pattern(self, pattern, generation_class, trigger_ids=None, bridge=False, **config):
         cfg = PatternConfig(pattern=pattern, generation_class=generation_class, config=config,
-                            trigger_ids=frozenset(trigger_ids) if trigger_ids is not None else None)
+                            trigger_ids=frozenset(trigger_ids) if trigger_ids is not None else None,
+                            bridge=bridge)
         if trigger_ids is not None:
             self.extra_tool_block_ids = set(getattr(self, 'extra_tool_block_ids', ())) | set(trigger_ids)
             self._tool_block_ids_cache = None

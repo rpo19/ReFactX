@@ -388,17 +388,27 @@ def main(config_path, flush_output, no_cuda):
                 from refactx.kg_backend import Neo4jKQA, kqa_inverse_relations
                 kg_cfg = dict(cfg["kg"])
                 span_args = kg_cfg.pop("span", {})
+                tags = kg_cfg.pop("tags", None)  # e.g. {"<ent>": "</ent>", "<fact>": "</fact>"}
                 rules = kg_cfg.pop("inverse_rules", None)
                 inverse = kqa_inverse_relations(rules["triples"], rules["rules"]) if rules else set()
                 kg = Neo4jKQA(inverse_relations=inverse, **kg_cfg)
                 resources = SpanResources(kg, tokenizer)
-                triggers, blocked = span_trigger_ids(resources)
                 constrained_processor.clear_patterns()
-                constrained_processor.add_pattern("`", GraphSpanGeneration, trigger_ids=triggers,
-                                                  resources=resources, **span_args)
-                constrained_processor.block_in_free_text(blocked)
-                print(f"graph spans: {len(resources.labels):,} names, {len(inverse)} inverse relations, "
-                      f"{len(triggers)} opening tokens, {span_args}")
+                if tags:
+                    # explicit tags open and close the spans; same syntax inside
+                    for opener, closer in tags.items():
+                        constrained_processor.add_pattern(
+                            opener, GraphSpanGeneration, bridge=True,
+                            resources=resources.with_close(closer, lead_space=True), **span_args)
+                    print(f"graph spans: {len(resources.labels):,} names, {len(inverse)} inverse relations, "
+                          f"tags {tags}, {span_args}")
+                else:
+                    triggers, blocked = span_trigger_ids(resources)
+                    constrained_processor.add_pattern("`", GraphSpanGeneration, trigger_ids=triggers,
+                                                      resources=resources, **span_args)
+                    constrained_processor.block_in_free_text(blocked)
+                    print(f"graph spans: {len(resources.labels):,} names, {len(inverse)} inverse relations, "
+                          f"{len(triggers)} opening tokens, {span_args}")
             elif cfg.get("fact_format") == "tick":
                 # one-line code spans: `Title`, `T1 | T2`, `S -- r --> O ; r2 --> O2`, `S -- r --> #`
                 from refactx.tick import (TickSpanGeneration, tick_free_block_ids, tick_label_index,

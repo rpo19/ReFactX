@@ -126,8 +126,13 @@ class NameTrie:
 class SpanResources:
     """Everything shared by the spans of one decoder: graph, name index, vocabulary bytes."""
 
-    def __init__(self, kg, model_tokenizer, name_tokenizer=None, names=None):
+    def __init__(self, kg, model_tokenizer, name_tokenizer=None, names=None, close="`", lead_space=False):
         self.kg = kg
+        # the span closer: a backtick (`...` spans) or a closing tag (<fact>...</fact>);
+        # its first byte cannot occur in the free text carried by a bridge token
+        self.close = close.encode("utf-8")
+        self.stop = self.close[0]
+        self.lead_space = lead_space
         self.fmt = TickFormat()
         mt = getattr(model_tokenizer, "tokenizer", model_tokenizer)
         nt = getattr(name_tokenizer, "tokenizer", name_tokenizer) if name_tokenizer is not None else mt
@@ -157,6 +162,14 @@ class SpanResources:
         self._free = {}
         self._start_cache = {}
 
+    def with_close(self, close, lead_space=False):
+        """The same graph and name index with another closer (e.g. one per tag)."""
+        import copy
+        other = copy.copy(self)
+        other.close, other.stop, other.lead_space = close.encode("utf-8"), close.encode("utf-8")[0], lead_space
+        other._free, other._start_cache = {}, {}
+        return other
+
     def esc(self, label):
         return self.fmt.escape_name(label)
 
@@ -173,7 +186,7 @@ class SpanResources:
                     hit.extend(node.get(_END, ()))
                 first = False
                 for b, child in node.items():
-                    if b != _END and b != BT:
+                    if b != _END and b != self.stop:
                         stack.append(child)
             self._free[key] = hit
         return hit
@@ -201,8 +214,13 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
         # a bridge token that opened the span may already carry its first bytes
         self.initial = b""
         last = state.input_ids[-1] if getattr(state, "input_ids", None) else None
-        if last is not None and 0 <= last < len(self.R.B) and b"`" in self.R.B[last]:
+        if (self.R.close == b"`" and last is not None and 0 <= last < len(self.R.B)
+                and b"`" in self.R.B[last]):
             self.initial = self.R.B[last].split(b"`", 1)[1]
+        elif self.R.close != b"`" and getattr(state, "bridge_tail", ""):
+            # a tag whose ">" was merged with the first characters ("<ent" + ">A")
+            self.initial = state.bridge_tail.encode("utf-8")
+            state.bridge_tail = ""
 
     def __deepcopy__(self, memo):
         clone = self.__class__.__new__(self.__class__)
@@ -210,6 +228,12 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
         clone.emit = list(self.emit)
         clone.configs = list(self.configs) if self.configs is not None else None
         return clone
+
+    def _close_str(self):
+        return self.R.close.decode("utf-8")
+
+    def _sentinel(self):
+        return SENTINEL[:-1] + self._close_str()
 
     def _kg_state(self):
         kgs = getattr(self.state, "kg", None)
@@ -244,6 +268,8 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             return [("free",)]
         if kind == "force":
             return [("force", act[1])]
+        if kind == "start":
+            return [self._cand(self.R.names, "SUBJ", None)]
         if kind == "rel":
             s = act[1]
             rels = self.R.kg.relations(s)
@@ -254,13 +280,13 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             objs = self._unvisited(s, r, d)
             if not objs:
                 self._effect(("sentinel",))
-                return [("force", SENTINEL)]
+                return [("force", self._sentinel())]
             return [self._cand(BytesTrie([(f" {self.R.esc(o)}", o) for o in objs]), "OBJ", (s, r, d))]
         if kind == "count":
             _, s, r, d = act
             n = len(self.R.kg.objects(s, r, d))
             self._effect(("count", s, r, d, n))
-            return [("force", f" {n}`")]
+            return [("force", f" {n}" + self._close_str())]
         if kind == "qual":
             _, s, r, o = act
             quals = self.R.kg.qualifiers(s, r, o)
@@ -277,7 +303,7 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             titles = [t for t in self.R.kg.homonyms(base) if t not in self.kgs["listed"]]
             if not titles:
                 self._effect(("sentinel",))
-                return [("force", f" {self.R.esc(base)} (no further records)`")]
+                return [("force", f" {self.R.esc(base)} (no further records)" + self._close_str())]
             return [self._cand(BytesTrie([(f" {self.R.esc(t)}", t) for t in titles]), "LIST", base)]
         raise ValueError(act)
 
@@ -288,7 +314,7 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             raw = R.raw.get(payload, payload)
             opts = []
             if raw in R.labels:
-                opts.append(Opt(b"`", ("close",), (("ref", raw),)))
+                opts.append(Opt(R.close, ("close",), (("ref", raw),)))
                 opts.append(Opt(b" --", ("rel", raw), ()))
             base = base_name(raw) or raw
             if (self.lists_enabled and base in R.homonym_bases
@@ -300,7 +326,7 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             s = ctx
             r, d = payload
             if not self._unvisited(s, r, d):
-                return [Opt(b"", ("force", SENTINEL), (("sentinel",),))]
+                return [Opt(b"", ("force", self._sentinel()), (("sentinel",),))]
             opts = [Opt(b"", ("obj", s, r, d), ())]
             if self.count_enabled and not any(c[:3] == (s, r, d) for c in self.kgs["counts"]):
                 # once per subject-relation: repeated counts looped in few-shot runs
@@ -310,7 +336,7 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             s, r, d = ctx
             o = payload
             eff = (("fact", s, r, d, o),)
-            opts = [Opt(b"`", ("close",), eff)]
+            opts = [Opt(R.close, ("close",), eff)]
             if block_ok:
                 opts.append(Opt(b" ;", ("rel", s), eff))
                 opts.append(Opt(b" ,", ("obj", s, r, d), eff))
@@ -325,13 +351,13 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
         if phase == "QVAL":
             s, r, o, q = ctx
             eff = (("qfact", s, r, o, q, payload),)
-            opts = [Opt(b"`", ("close",), eff)]
+            opts = [Opt(R.close, ("close",), eff)]
             if block_ok:
                 opts.append(Opt(b" ;", ("rel", s), eff))
             return opts
         if phase == "LIST":
             eff = (("listed", payload),)
-            opts = [Opt(b"`", ("close",), eff)]
+            opts = [Opt(R.close, ("close",), eff)]
             if self.list_items + 1 < self.max_items:
                 opts.append(Opt(b" |", ("list", ctx), eff))
             return opts
@@ -381,7 +407,7 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
     def _step(self, cfg, byte):
         kind = cfg[0]
         if kind == "free":
-            return [] if byte == BT else [cfg]
+            return [] if byte == self.R.stop else [cfg]
         if kind == "force":
             return []
         if kind == "fixed":
@@ -437,6 +463,9 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
                 out.update(node.get(_END, ()))
             if opt.action[0] == "close":
                 out.update(self.R.free_tokens(node))
+            elif opt.action[0] == "start":  # " Titanic" can be one token after "<fact>"
+                for nxt in self._enter(opt):
+                    self._dfs(nxt, node, out)
             return
         _, trie, node, phase, ctx = cfg
         for payload in trie.ends(node):
@@ -493,7 +522,10 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
         if self.emit:
             return self._emit_one(mask, mask_idx)
         if self.configs is None:
-            self.configs = self._advance([self._cand(self.R.names, "SUBJ", None)], self.initial)
+            start = [self._cand(self.R.names, "SUBJ", None)]
+            if self.R.lead_space:  # "<fact> Titanic" as well as "<fact>Titanic"
+                start.append(("fixed", b" ", 0, Opt(b" ", ("start",), ())))
+            self.configs = self._advance(start, self.initial)
         if len(seq) > self.n_seen:
             data = b"".join(self.R.B[t] for t in seq[self.n_seen:])
             self.n_seen = len(seq)
@@ -522,7 +554,7 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
         if key is not None and out:
             self.R._start_cache[key] = out
         if not out:  # nothing valid can follow: close the span
-            return self._force("`", mask, mask_idx)
+            return self._force(self._close_str(), mask, mask_idx)
         mask[mask_idx, out] = 0
 
 

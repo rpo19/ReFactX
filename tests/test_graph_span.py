@@ -248,3 +248,73 @@ def test_count_is_off_by_default(tok, res):
     for i in range(len(seq)):
         allowed(gen, seq[:i], len(tok))
     assert tok.encode(" #", add_special_tokens=False)[0] not in allowed(gen, seq, len(tok))
+
+
+# ----------------------------------------------------------------------------- tag spans
+def run_tag(res, tok, text, close="</fact>", state=None):
+    """Like run(), for spans opened by a tag (<fact>...</fact>) instead of a backtick."""
+    vocab = len(tok)
+    r = res.with_close(close, lead_space=True)
+    state = state or State()
+    state.input_ids = tok.encode("<fact>", add_special_tokens=False)
+    gen = GraphSpanGeneration(state, tok, 0, r)
+    seq = []
+    for t in tok.encode(text, add_special_tokens=False):
+        ok = allowed(gen, seq, vocab)
+        assert t in ok, f"{tok.decode([t])!r} not allowed after {tok.decode(seq)!r}"
+        seq.append(t)
+        if gen.done:
+            break
+    while not gen.done:
+        ok = allowed(gen, seq, vocab)
+        if gen.done:
+            break
+        assert len(ok) == 1, f"{len(ok)} tokens allowed after {tok.decode(seq)!r}"
+        seq.append(ok.pop())
+    return tok.decode(seq), state
+
+
+def test_tag_fact_with_and_without_leading_space(tok, res):
+    for lead in ("", " "):
+        out, st = run_tag(res, tok, lead + "Titanic (Q44578) -- instance of --> film ; publication date --> 1997-11-01</fact>\n")
+        assert out.startswith(lead + "Titanic (Q44578) -- instance of --> film ; publication date --> 1997-11-01</fact>"), out
+        assert facts(st) == [("Titanic (Q44578)", "instance of", "film"),
+                             ("Titanic (Q44578)", "publication date", "1997-11-01")]
+
+
+def test_tag_sentinels_close_with_the_tag(tok, res):
+    out, st = run_tag(res, tok, "James Cameron (Q42574) -- spouse --> Gale Anne Hurd , Kathryn Bigelow ,")
+    assert out.endswith(", no further records</fact>"), out
+    out, st = run_tag(res, tok, "Titanic | Titanic (Q44578) | Titanic (Q1197729) |", close="</ent>")
+    assert out.endswith("| Titanic (no further records)</ent>"), out
+
+
+def test_tag_span_rejects_a_backtick_closer(tok, res):
+    with pytest.raises(AssertionError):
+        run_tag(res, tok, "Titanic (Q44578)`")
+
+
+def test_tag_opened_by_a_bridge_token(tok, res):
+    # Qwen writes "<ent" + ">Ti": the span starts with the bytes after ">"
+    st = State()
+    st.bridge_tail = "Ti"
+    vocab = len(tok)
+    r = res.with_close("</ent>", lead_space=True)
+    st.input_ids = tok.encode("<ent>", add_special_tokens=False)
+    gen = GraphSpanGeneration(st, tok, 0, r)
+    seq = []
+    for t in tok.encode("tanic (Q44578)</ent>", add_special_tokens=False):
+        assert t in allowed(gen, seq, vocab), tok.decode(seq)
+        seq.append(t)
+    allowed(gen, seq, vocab)
+    assert gen.done
+    assert st.kg["refs"] == ["Titanic (Q44578)"] and st.bridge_tail == ""
+
+
+def test_bridge_open_detection_is_case_insensitive(tok):
+    from refactx.generate import PatternConstrainedState
+    st = PatternConstrainedState.__new__(PatternConstrainedState)
+    st.tokenizer, st.ignore_case = tok, True
+    st.token_ids = tok.encode("records)</ent>  \n<ent>Atonement", add_special_tokens=False)[:-2]
+    assert tok.decode(st.token_ids[-1:]) == ">A"
+    assert st._bridge_open(tok.decode(st.token_ids).lower(), "<ent>") and st.bridge_tail == "A"
