@@ -63,17 +63,20 @@ def _read_version_from_pyproject():
 	return '0.0.0'
 
 def get_answer(full_answer):
-
-    answer_pattern = "<answer>\n"
+    """The JSON list after ``<answer>``: on the next line (``<answer>\n[...]``) or on
+    the same line (``<answer>[...]</answer>``, as few-shot models often write it)."""
     answer = None
-    if answer_pattern in full_answer:
-        answer_raw = full_answer.split(answer_pattern)[1]
-        answer_raw = answer_raw.split('\n')[0]
-        try:
-            answer = json.loads(answer_raw.strip())
-        except json.decoder.JSONDecodeError:
-             pass
+    idx = full_answer.find("<answer>")
+    if idx < 0:
         return answer
+    rest = full_answer[idx + len("<answer>"):].lstrip(" \t")
+    if rest.startswith("\n"):
+        rest = rest[1:]
+    answer_raw = rest.split("\n")[0].split("</answer>")[0]
+    try:
+        answer = json.loads(answer_raw.strip())
+    except json.decoder.JSONDecodeError:
+        pass
     return answer
 
 def load_prompt(path):
