@@ -706,6 +706,7 @@ class PatternConstrainedState():
         self.ent_dead = set()  # <ent> branches answered with "no further records"
         self.ent_lists = 0
         self.fact_dead_subjects = set()  # subjects that already gave a relation-level sentinel
+        self.kg = {}  # graph spans (refactx.graph_span): visited facts, listed titles, ...
         self.fact_dead_prefixes = set()  # partial facts answered with no further records
         self.sentinel_streak = 0  # consecutive <fact> calls that found only a sentinel
         self.answer_prefix_remaining = []
@@ -783,6 +784,7 @@ class PatternConstrainedState():
         self.fact_dead_subjects = set()
         self.fact_dead_prefixes = set()
         self.sentinel_streak = 0
+        self.kg = {}
         self.answer_prefix_remaining = []
         self.answer_started = False
         if clear_patterns:
@@ -820,6 +822,8 @@ class PatternConstrainedState():
         self.ent_lists = getattr(other, 'ent_lists', 0)
         self.fact_dead_subjects = set(getattr(other, 'fact_dead_subjects', ()))
         self.fact_dead_prefixes = set(getattr(other, 'fact_dead_prefixes', ()))
+        self.kg = {k: (set(v) if isinstance(v, set) else list(v) if isinstance(v, list) else v)
+                   for k, v in getattr(other, 'kg', {}).items()}
         self.sentinel_streak = getattr(other, 'sentinel_streak', 0)
         self.answer_prefix_remaining = list(other.answer_prefix_remaining)
         self.answer_started = other.answer_started

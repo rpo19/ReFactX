@@ -232,29 +232,38 @@ def main(config_path, flush_output, no_cuda):
 
     print("Loading index...")
     load_dotenv()
+    if cfg.get("kg"):
+        # graph-backed spans: only entity names are indexed (refactx/graph_span.py);
+        # the fact trie is not needed
+        cfg.setdefault("index_path", "kg")
     index_path = cfg.get("index_path") or os.getenv("BASE_INDEX_PATH")
     assert index_path is not None, 'ERROR: index must be provided via config index_path or BASE_INDEX_PATH environment variable.'
 
-    tablename = cfg.get("tablename", None)
-    assert tablename or 'tablename' in index_path or os.path.isfile(index_path), 'tablename must be provided in config or as part of index filename'
+    if cfg.get("kg"):
+        from refactx.index import DictIndex
+        index = DictIndex()  # unused: facts come from the graph
+        index.rootkey = -100
+    else:
+        tablename = cfg.get("tablename", None)
+        assert tablename or 'tablename' in index_path or os.path.isfile(index_path), 'tablename must be provided in config or as part of index filename'
 
-    if tablename:
-        separator = '&' if '?' in index_path else '?'
-        index_path = f'{index_path}{separator}tablename={tablename}'
+        if tablename:
+            separator = '&' if '?' in index_path else '?'
+            index_path = f'{index_path}{separator}tablename={tablename}'
 
-    index_kwargs = {}
-    if index_path.startswith(("http://", "https://")):
-        index_kwargs["rootcert"] = cfg.get("http_rootcert")
-    elif not index_path.startswith(("postgres://", "postgresql://")):
-        index_kwargs["tokenizer"] = tokenizer
-    index = refactx.load_index(index_path, **index_kwargs)
-    index.set_tokenizer(tokenizer)
-    if cfg.get("index_rules"):
-        # Derived relations (e.g. inverses) applied in memory; see refactx/rules.py.
-        from refactx.rules import build_rules_index
-        rules_cfg = cfg["index_rules"]
-        index = build_rules_index(index, rules_cfg["triples"], rules_cfg["rules"], tokenizer,
-                                  fact_format=cfg.get("fact_format", "angle"))
+        index_kwargs = {}
+        if index_path.startswith(("http://", "https://")):
+            index_kwargs["rootcert"] = cfg.get("http_rootcert")
+        elif not index_path.startswith(("postgres://", "postgresql://")):
+            index_kwargs["tokenizer"] = tokenizer
+        index = refactx.load_index(index_path, **index_kwargs)
+        index.set_tokenizer(tokenizer)
+        if cfg.get("index_rules"):
+            # Derived relations (e.g. inverses) applied in memory; see refactx/rules.py.
+            from refactx.rules import build_rules_index
+            rules_cfg = cfg["index_rules"]
+            index = build_rules_index(index, rules_cfg["triples"], rules_cfg["rules"], tokenizer,
+                                      fact_format=cfg.get("fact_format", "angle"))
 
     if tokenizer.pad_token is None:
         # e.g. Llama 3: no pad token; padding is only used for batching.
@@ -373,7 +382,24 @@ def main(config_path, flush_output, no_cuda):
                 **({'exhausted_relations': False} if cfg.get('fact_exhausted_relations') is False else {}),
             )
             constrained_processor = logits_processor_list[0]
-            if cfg.get("fact_format") == "tick":
+            if cfg.get("kg"):
+                # `...` spans read from a graph; the decoder renders the syntax (refactx/graph_span.py)
+                from refactx.graph_span import GraphSpanGeneration, SpanResources, span_trigger_ids
+                from refactx.kg_backend import Neo4jKQA, kqa_inverse_relations
+                kg_cfg = dict(cfg["kg"])
+                span_args = kg_cfg.pop("span", {})
+                rules = kg_cfg.pop("inverse_rules", None)
+                inverse = kqa_inverse_relations(rules["triples"], rules["rules"]) if rules else set()
+                kg = Neo4jKQA(inverse_relations=inverse, **kg_cfg)
+                resources = SpanResources(kg, tokenizer)
+                triggers, blocked = span_trigger_ids(resources)
+                constrained_processor.clear_patterns()
+                constrained_processor.add_pattern("`", GraphSpanGeneration, trigger_ids=triggers,
+                                                  resources=resources, **span_args)
+                constrained_processor.block_in_free_text(blocked)
+                print(f"graph spans: {len(resources.labels):,} names, {len(inverse)} inverse relations, "
+                      f"{len(triggers)} opening tokens, {span_args}")
+            elif cfg.get("fact_format") == "tick":
                 # one-line code spans: `Title`, `T1 | T2`, `S -- r --> O ; r2 --> O2`, `S -- r --> #`
                 from refactx.tick import (TickSpanGeneration, tick_free_block_ids, tick_label_index,
                                           tick_qualifier_index, tick_trigger_ids)
