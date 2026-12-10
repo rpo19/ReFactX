@@ -184,7 +184,7 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
     keep_last_token = True
 
     def __init__(self, state, tokenizer, start_idx, resources, max_items=12, max_lists=4,
-                 max_block_facts=6, count=True, lists=True, long_chain=False):
+                 max_block_facts=6, count=False, lists=True, long_chain=False):
         super().__init__(state, tokenizer, start_idx)
         self.R = resources
         self.max_items, self.max_lists, self.max_block = max_items, max_lists, max_block_facts

@@ -76,7 +76,7 @@ def make(tok, state):
         if " @ " in line:
             qual.add(enc_line(tok, line), new_leaf=True)
     labels = build_name_index(TITLES, tok, prefix=" ", terminator=" |")
-    return TickSpanGeneration(state, tok, 0, index, labels, qual_index=qual)
+    return TickSpanGeneration(state, tok, 0, index, labels, qual_index=qual, count=True)
 
 
 def allowed(gen, seq, vocab):

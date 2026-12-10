@@ -68,7 +68,7 @@ def run(res, tok, text, state=None, opener="`"):
     opener_id = tok.encode(opener, add_special_tokens=False)[-1]
     state = state or State()
     state.input_ids = [opener_id]
-    gen = GraphSpanGeneration(state, tok, 0, res)
+    gen = GraphSpanGeneration(state, tok, 0, res, count=True)
     seq = []
     for t in tok.encode(text, add_special_tokens=False):
         ok = allowed(gen, seq, vocab)
@@ -113,7 +113,7 @@ def test_visited_object_not_offered_again(tok, res):
     st = State()
     run(res, tok, "James Cameron (Q42574) -- spouse --> Gale Anne Hurd`", st)
     st.input_ids = [tok.encode("`", add_special_tokens=False)[0]]
-    gen = GraphSpanGeneration(st, tok, 0, res)
+    gen = GraphSpanGeneration(st, tok, 0, res, count=True)
     seq = tok.encode("James Cameron (Q42574) -- spouse -->", add_special_tokens=False)
     for i in range(len(seq)):
         allowed(gen, seq[:i], len(tok))
@@ -174,7 +174,7 @@ def test_non_canonical_segmentation_is_allowed(tok, res):
     vocab = len(tok)
     st = State()
     st.input_ids = [tok.encode("`", add_special_tokens=False)[0]]
-    gen = GraphSpanGeneration(st, tok, 0, res)
+    gen = GraphSpanGeneration(st, tok, 0, res, count=True)
     ok = allowed(gen, [], vocab)
     # "Titanic" can start with the natural "Titan" and also with "T" or "Ti"
     for piece in ("Titan", "T", "Ti"):
@@ -232,6 +232,16 @@ def test_neo4j_matches_the_trie_facts(neo4j_kqa):
 def test_count_offered_once_per_relation(tok, res):
     st = State()
     run(res, tok, "Dublin -- population --> #", st)
+    st.input_ids = [tok.encode("`", add_special_tokens=False)[0]]
+    gen = GraphSpanGeneration(st, tok, 0, res, count=True)
+    seq = tok.encode("Dublin -- population -->", add_special_tokens=False)
+    for i in range(len(seq)):
+        allowed(gen, seq[:i], len(tok))
+    assert tok.encode(" #", add_special_tokens=False)[0] not in allowed(gen, seq, len(tok))
+
+
+def test_count_is_off_by_default(tok, res):
+    st = State()
     st.input_ids = [tok.encode("`", add_special_tokens=False)[0]]
     gen = GraphSpanGeneration(st, tok, 0, res)
     seq = tok.encode("Dublin -- population -->", add_special_tokens=False)

@@ -101,7 +101,7 @@ class TickSpanGeneration(PatternConstrainedGeneration):
 
     def __init__(self, state, tokenizer, start_idx, index, label_index, qual_index=None,
                  max_items=12, max_lists=4, max_block_facts=6, exhausted_relations=True,
-                 count=True, lists=True):
+                 count=False, lists=True):
         super().__init__(state, tokenizer, start_idx)
         self.fact = FactGeneration(state, tokenizer, start_idx, index, eot=None, fact_format="tick",
                                    abbrev=True, max_block_facts=max_block_facts,
