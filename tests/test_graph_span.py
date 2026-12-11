@@ -122,18 +122,34 @@ def test_visited_object_not_offered_again(tok, res):
     assert enc(" Kathryn") in ok and enc(" Gale") not in ok and enc(" #") in ok
 
 
-def test_exhausted_relation_gives_no_further_records(tok, res):
+def test_exhausted_relation_is_not_offered(tok, res):
+    # as in the trie: a relation whose facts were all read is hidden
     st = State()
     run(res, tok, "Titanic (Q44578) -- instance of --> film`", st)
-    out, st = run(res, tok, "Titanic (Q44578) -- instance of -->", st)
-    assert out.endswith("--> no further records`"), out
+    with pytest.raises(AssertionError):
+        run(res, tok, "Titanic (Q44578) -- instance of -->", st)
+    st.input_ids = [tok.encode("`", add_special_tokens=False)[0]]
+    gen = GraphSpanGeneration(st, tok, 0, res, count=True)
+    seq = tok.encode("Titanic (Q44578) -- publication date --> 1997-11-01 ;", add_special_tokens=False)
+    for i in range(len(seq)):
+        allowed(gen, seq[:i], len(tok))
+    ok = allowed(gen, seq, len(tok))
+    enc = lambda x: tok.encode(x, add_special_tokens=False)[0]
+    assert enc(" instance") not in ok and enc(" director") in ok
+
+
+def test_subject_with_nothing_left_gives_no_further_records(tok, res):
+    st = State()
+    run(res, tok, "Aberystwyth University -- official website --> http://www.aber.ac.uk/en/ ; instance of --> university`", st)
+    out, st = run(res, tok, "Aberystwyth University --", st)
+    assert out.endswith("-- no further records`"), out
 
 
 def test_inverse_reading_marks_the_forward_fact(tok, res):
     out, st = run(res, tok, "James Cameron (Q42574) -- director <-- Titanic (Q44578)`")
     assert facts(st) == [("Titanic (Q44578)", "director", "James Cameron (Q42574)")]
-    out, st = run(res, tok, "Titanic (Q44578) -- director -->", st)
-    assert out.endswith("no further records`")
+    with pytest.raises(AssertionError):  # read already (backwards): hidden
+        run(res, tok, "Titanic (Q44578) -- director -->", st)
 
 
 def test_value_as_subject(tok, res):

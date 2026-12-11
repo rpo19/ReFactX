@@ -1,0 +1,44 @@
+{
+  "output": null,
+  "log_dir": "logs",
+  "model_name": "Qwen/Qwen3-4B-Instruct-2507",
+  "model_dtype": "float16",
+  "prompt": "prompts/prompt_kqa_pro_v5tag.yaml",
+  "wandb": false,
+  "unconstrained_generation": false,
+  "sentinel": true,
+  "count_pattern": "<count>",
+  "debug": false,
+  "debug_states": false,
+  "continue": true,
+  "http_rootcert": null,
+  "device": "auto",
+  "thinking": false,
+  "num_beams": 1,
+  "batch_size": 1,
+  "n": 300,
+  "generation_config": {
+    "max_new_tokens": 1536,
+    "do_sample": false
+  },
+  "dataset": "json",
+  "dataset_split": "train",
+  "answer_key": "answer",
+  "experiment_name": "fs_kqa_graph_v5tag3_qwen3_4b",
+  "max_tool_calls": 20,
+  "data_files": "configs/samples/kqapro_val_300_seed42.jsonl",
+  "choices_key": "choices",
+  "fact_format": "tick",
+  "kg": {
+    "database": "freebase-v2",
+    "node_label": "KQA2",
+    "inverse_rules": {
+      "triples": "/workspace/data/kqa_pro/qualifiers_statement/kqa_pro_triples_qualifiers_statement.txt.gz",
+      "rules": "configs/rules/kqa_inverse.yaml"
+    },
+    "tags": {
+      "<ent>": "</ent>",
+      "<fact>": "</fact>"
+    }
+  }
+}

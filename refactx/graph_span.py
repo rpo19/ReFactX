@@ -292,7 +292,15 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             return [self._cand(self.R.names, "SUBJ", None)]
         if kind == "rel":
             s = act[1]
-            rels = self.R.kg.relations(s)
+            # as in the trie, relations whose facts were all read are not offered
+            # (few-shot models re-wrote the relation just read and got "no further records")
+            touched = {(v[1], FWD) if v[0] == s else (v[1], INV) for v in self.kgs["visited"]
+                       if s in (v[0], v[2])}
+            rels = [(r, d) for r, d in self.R.kg.relations(s)
+                    if (r, d) not in touched or self._unvisited(s, r, d) or self._requal(s, r, d)]
+            if not rels:
+                self._effect(("sentinel",))
+                return [("force", self._sentinel())]
             trie = BytesTrie([(f" {self.R.esc(r)} {d}", (r, d)) for r, d in rels])
             return [self._cand(trie, "REL", s)]
         if kind == "obj":
