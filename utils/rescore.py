@@ -15,13 +15,17 @@ write = "--write" in sys.argv
 for path in [a for a in sys.argv[1:] if a != "--write"]:
     rows = [json.loads(line) for line in open(path)]
     old = new = n = 0
+    key = (rows[0].get("answer_key") if "question" not in rows[0] else None) or "answer"
     for r in rows:
         if "question" not in r:
             continue
         n += 1
         old += r["evaluation"]["correct"]
+        if "<answer>" not in (r.get("full_prediction") or ""):
+            new += r["evaluation"]["correct"]  # scored by other code: left as it is
+            continue
         pred = refactx.get_answer(r["full_prediction"])
-        p, rc, f1, c, dk = calculate_metrics(pred, r["input_sample"], answer_key=r.get("answer_key", "answer"))
+        p, rc, f1, c, dk = calculate_metrics(pred, r["input_sample"], answer_key=key)
         r.update(prediction=pred, answer_complete=bool(pred),
                  evaluation=dict(precision=p, recall=rc, f1=f1, correct=c, dont_know=dk))
         new += c
