@@ -124,8 +124,8 @@ def test_visited_object_not_offered_again(tok, res):
 
 def test_exhausted_relation_gives_no_further_records(tok, res):
     st = State()
-    run(res, tok, "Dublin -- population --> 553165 , 527612`", st)
-    out, st = run(res, tok, "Dublin -- population -->", st)
+    run(res, tok, "Titanic (Q44578) -- instance of --> film`", st)
+    out, st = run(res, tok, "Titanic (Q44578) -- instance of -->", st)
     assert out.endswith("--> no further records`"), out
 
 
@@ -318,3 +318,16 @@ def test_bridge_open_detection_is_case_insensitive(tok):
     st.token_ids = tok.encode("records)</ent>  \n<ent>Atonement", add_special_tokens=False)[:-2]
     assert tok.decode(st.token_ids[-1:]) == ">A"
     assert st._bridge_open(tok.decode(st.token_ids).lower(), "<ent>") and st.bridge_tail == "A"
+
+
+def test_qualifier_of_a_fact_read_before(tok, res):
+    # as in the trie (qualifier lines are leaves of their own): after a plain read,
+    # the fact can be reached again only to read a qualifier not read yet
+    st = State()
+    run(res, tok, "Dublin -- population --> 553165`", st)
+    out, st = run(res, tok, "Dublin -- population --> 553165 @ point in time --> 2016-04-24`", st)
+    assert st.generated_triples_str[-1].endswith("@ point in time --> 2016-04-24`")
+    with pytest.raises(AssertionError):  # a plain re-read is not allowed
+        run(res, tok, "Dublin -- population --> 553165`", st)
+    with pytest.raises(AssertionError):  # nor the same qualifier twice
+        run(res, tok, "Dublin -- population --> 553165 @", st)

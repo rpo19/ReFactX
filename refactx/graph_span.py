@@ -241,6 +241,7 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             kgs = {}
             setattr(self.state, "kg", kgs)
         kgs.setdefault("visited", set())
+        kgs.setdefault("qvisited", set())
         kgs.setdefault("listed", set())
         kgs.setdefault("lists", 0)
         kgs.setdefault("refs", [])
@@ -248,6 +249,25 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
         return kgs
 
     # ------------------------------------------------------------------ KB views
+    def _new_quals(self, s, r, o):
+        """{qualifier: [values]} of s -r-> o not read yet."""
+        seen = self.kgs["qvisited"]
+        out = {}
+        for q, vals in self.R.kg.qualifiers(s, r, o).items():
+            vals = [v for v in vals if (s, r, o, q, v) not in seen]
+            if vals:
+                out[q] = vals
+        return out
+
+    def _requal(self, s, r, d):
+        """Objects already read whose qualifiers are not (as in the trie, where the
+        qualifier lines are leaves of their own): reachable again, only to go on with "@"."""
+        if d != FWD:
+            return []
+        visited = self.kgs["visited"]
+        return [o for o in self.R.kg.objects(s, r, d)
+                if (s, r, o) in visited and self._new_quals(s, r, o)]
+
     def _unvisited(self, s, r, d):
         visited = self.kgs["visited"]
         objs = self.R.kg.objects(s, r, d)
@@ -276,8 +296,9 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             trie = BytesTrie([(f" {self.R.esc(r)} {d}", (r, d)) for r, d in rels])
             return [self._cand(trie, "REL", s)]
         if kind == "obj":
-            _, s, r, d = act
-            objs = self._unvisited(s, r, d)
+            s, r, d = act[1:4]
+            enumerating = len(act) > 4  # after ",": objects not read yet only
+            objs = self._unvisited(s, r, d) + ([] if enumerating else self._requal(s, r, d))
             if not objs:
                 self._effect(("sentinel",))
                 return [("force", self._sentinel())]
@@ -289,11 +310,11 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             return [("force", f" {n}" + self._close_str())]
         if kind == "qual":
             _, s, r, o = act
-            quals = self.R.kg.qualifiers(s, r, o)
+            quals = self._new_quals(s, r, o)
             return [self._cand(BytesTrie([(f" {self.R.esc(q)} -->", q) for q in quals]), "QUAL", (s, r, o))]
         if kind == "qval":
             _, s, r, o, q = act
-            vals = self.R.kg.qualifiers(s, r, o).get(q, [])
+            vals = self._new_quals(s, r, o).get(q, [])
             return [self._cand(BytesTrie([(f" {self.R.esc(v)}", v) for v in vals]), "QVAL", (s, r, o, q))]
         if kind == "list":
             base = act[1]
@@ -325,7 +346,7 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
         if phase == "REL":
             s = ctx
             r, d = payload
-            if not self._unvisited(s, r, d):
+            if not self._unvisited(s, r, d) and not self._requal(s, r, d):
                 return [Opt(b"", ("force", self._sentinel()), (("sentinel",),))]
             opts = [Opt(b"", ("obj", s, r, d), ())]
             if self.count_enabled and not any(c[:3] == (s, r, d) for c in self.kgs["counts"]):
@@ -335,12 +356,15 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
         if phase == "OBJ":
             s, r, d = ctx
             o = payload
+            if d == FWD and (s, r, o) in self.kgs["visited"]:
+                # read already: only its qualifiers not read yet
+                return [Opt(b" @", ("qual", s, r, o), ())] if self._new_quals(s, r, o) else []
             eff = (("fact", s, r, d, o),)
             opts = [Opt(R.close, ("close",), eff)]
             if block_ok:
                 opts.append(Opt(b" ;", ("rel", s), eff))
-                opts.append(Opt(b" ,", ("obj", s, r, d), eff))
-                if d == FWD and R.kg.qualifiers(s, r, o):
+                opts.append(Opt(b" ,", ("obj", s, r, d, "enum"), eff))
+                if d == FWD and self._new_quals(s, r, o):
                     opts.append(Opt(b" @", ("qual", s, r, o), eff))
                 if self.long_chain and o in R.labels:
                     opts.append(Opt(b" --", ("rel", o), eff))
@@ -373,6 +397,7 @@ class GraphSpanGeneration(PatternConstrainedGeneration):
             self._record(f"{self.R.esc(s)} -- {self.R.esc(r)} {d} {self.R.esc(o)}`")
         elif kind == "qfact":
             _, s, r, o, q, v = eff
+            self.kgs["qvisited"].add((s, r, o, q, v))
             self.block_facts += 1
             e = self.R.esc
             self._record(f"{e(s)} -- {e(r)} --> {e(o)} @ {e(q)} --> {e(v)}`")
@@ -568,7 +593,7 @@ def span_trigger_ids(resources):
     probe.state = type("S", (), {})()
     probe.max_items, probe.max_lists, probe.max_block = 12, 4, 6
     probe.count_enabled, probe.lists_enabled, probe.long_chain = True, True, False
-    probe.kgs = {"visited": set(), "listed": set(), "lists": 0, "refs": [], "counts": []}
+    probe.kgs = {"visited": set(), "qvisited": set(), "listed": set(), "lists": 0, "refs": [], "counts": []}
     probe.block_facts = probe.list_items = 0
     probe.in_list = False
     triggers, blocked = set(), set()
