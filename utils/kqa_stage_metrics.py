@@ -236,6 +236,13 @@ def score(kb: KB, fmt, row):
         gold_q = set().union(*(a["gold"] for a in literal))
         res["s1"] = bool(gold_q & touched)
         res["s2"] = any(qs & gold_q and r in rels for qs, r in links)
+    # answer fact: the answer is a value the KB holds (not yes/no, a count or a
+    # relation name) and appears in a retrieved fact
+    funcs = {st["function"] for st in row["input_sample"]["program"]}
+    answer = str(row["input_sample"].get("answer", "")).strip().lower()
+    if answer and answer not in ("yes", "no") and not funcs & {"Count", "QueryRelation"}:
+        values = {re.sub(r"\s*\(Q\d+\)$", "", x).strip().lower() for f in facts for x in (f[0], f[2])}
+        res["af"] = any(v == answer or v.startswith(answer + " ") for v in values)
     return res
 
 
@@ -264,6 +271,9 @@ def summarize(name, res):
                 f" | S2|S1={pct(r.get('s2', False) for r in s1)}"
                 f" | acc|S1S2={pct(r['correct'] for r in s12)}"
                 f" acc|notS1={pct(r['correct'] for r in sub if not r.get('s1'))}"
+                f" | AF|S1S2={pct(r['af'] for r in s12 if 'af' in r)}"
+                f" acc|AF={pct(r['correct'] for r in sub if r.get('af'))}"
+                f" acc|notAF={pct(r['correct'] for r in sub if r.get('af') is False)}"
                 f" | ent-used={pct(r['ent_calls'] > 0 for r in sub)}")
 
     find = [r for r in res if r["has_find"]]
