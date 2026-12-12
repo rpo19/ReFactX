@@ -284,7 +284,7 @@ class FactGeneration(PatternConstrainedGeneration):
                 or mask[mask_idx, dot] != 0 or mask[mask_idx, semi] == 0 or mask[mask_idx, comma] == 0):
             return
         try:
-            after, _ = self.index.next_tokens(virtual + [dot], state=self.state)
+            after, _ = self.index.next_tokens(virtual + [dot], state=self.state, probe=True)
         except Exception:
             return
         if not after:  # " ." would end the fact: " ;" / " ," may go on instead

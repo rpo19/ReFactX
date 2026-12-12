@@ -38,7 +38,7 @@ from utils.kqa_stage_metrics import KB, load, score  # noqa: E402
 
 LEAK = re.compile(r"\b(hints?|hinted|gold|correct answer|provided answer|given answer|"
                   r"teacher|dataset|sparql|program|reasoning steps?)\b", re.I)
-TITLE_ID = re.compile(r"^(.*) \((Q\d+)\)$")
+TITLE_ID = re.compile(r"^(.*) \((Q\d+|[mg]/\w+)\)$")  # Wikidata or Freebase id
 
 
 def lone_homonym(pred):
@@ -47,7 +47,7 @@ def lone_homonym(pred):
     can, a student cannot)."""
     for items in re.findall(r"<ent>(.*?)</ent>", pred, re.S):
         titles = [t.strip() for t in items.split(";") if t.strip()]
-        names = [re.sub(r" \((Q\d+|no further records)\)$", "", t) for t in titles]
+        names = [re.sub(r" \((Q\d+|[mg]/\w+|no further records)\)$", "", t) for t in titles]
         for t in titles:
             m = TITLE_ID.match(t)
             if m and names.count(m.group(1)) < 2:

@@ -39,6 +39,7 @@ from pathlib import Path
 import refactx
 from refactx.fact_format import SENTINEL_WORDS, get_format
 from utils.answer_normalization import fold_entity, verify_answer
+from utils.build_kqa_ent_rft import lone_homonym
 from utils.hinted_tasks import base_name
 
 FACT_BLOCK = re.compile(r"<fact>(.*?)</fact>", re.S)
@@ -57,14 +58,24 @@ def entity_key(name):
     return fold_entity(base_name(name)) or base_name(name)
 
 
-def grounded(prediction, trace, fmt):
+def retrieved_facts(row, fmt):
+    """``(s, r, o)`` of the retrieved facts: the decoder's expanded ``triples``
+    when logged (abbreviated cards ``<S> <r1> <O1> ; <r2> <O2>`` hold several
+    facts the text pattern does not see), else the facts in the trace text."""
+    if row.get("triples"):
+        facts = [fmt.parse(t.strip()) for t in row["triples"]]
+        return [f[:3] for f in facts if f]
+    return fmt.find_facts(row["full_prediction"])
+
+
+def grounded(prediction, trace, fmt, facts=None):
     """Every answer (except yes/no) appears among the retrieved values or count results.
 
     With the gold answer in the prompt a teacher can copy the answer after
     retrieving unrelated facts; this rejects those traces.
     """
     values = []
-    for s, _, o in fmt.find_facts(trace):
+    for s, _, o in (facts if facts is not None else fmt.find_facts(trace)):
         values += [s, o]
     values += COUNT_RESULT.findall(trace)
     text = " ".join(values).lower()
@@ -100,7 +111,9 @@ def check(row, fmt):
         return False, "dont_know"
     if trace.count(SENTINEL_WORDS) > MAX_SENTINELS:
         return False, "sentinels"
-    if REQUIRE_GROUNDED and not grounded(prediction, trace, fmt):
+    if lone_homonym(trace):
+        return False, "homonym not listed"
+    if REQUIRE_GROUNDED and not grounded(prediction, trace, fmt, retrieved_facts(row, fmt)):
         return False, "ungrounded"
     if s["task"] == "entities":
         if {entity_key(p) for p in prediction} != {entity_key(g) for g in s["answer"]}:

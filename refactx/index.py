@@ -888,7 +888,9 @@ class PostgresTrieIndex(Index):
             except TripleNotFoundException:
                 pass
 
-        if len(_next_tokens) == 0:
+        if len(_next_tokens) == 0 and not kwargs.get('probe'):
+            # a probe (e.g. "can the fact end here?") must not drop the subtree
+            # the decoder is still reading
             state.end_of_triple_reset()
 
         extra = {
