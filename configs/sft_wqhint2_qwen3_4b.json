@@ -1,7 +1,7 @@
 {
-  "_description": "Privileged distillation rewarding complete exploration: WebQSP hinted traces (logs/wq_hint) plus traces from a teacher told to retrieve every hinted answer on 640 multi-answer train questions; traces with several answers repeated twice",
+  "_description": "Privileged distillation, lists read to the end: WebQSP hinted-teacher traces (first 1000 train questions, plus multi-answer questions with a teacher told to retrieve every hinted answer and read each list to the sentinel), lists closed with the sentinel where the KB confirms they are complete (utils/close_lists.py), multi-answer traces kept only if every answer's list ends with the sentinel (build_hinted_sft --require-exhausted multi) and repeated twice",
   "model_name": "Qwen/Qwen3-4B-Instruct-2507",
-  "data": "logs/wq_multi/sft.jsonl",
+  "data": "logs/wq_multi2/sft.jsonl",
   "mask_triples": false,
   "max_length": 2048,
   "batch_size": 1,

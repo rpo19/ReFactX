@@ -11,6 +11,10 @@ teacher prompt. A trace is kept when:
 * every answer except yes/no appears among the retrieved values or count
   results (``grounded``; ``--no-grounding`` disables it), so a teacher cannot
   copy the hinted answer after unrelated retrievals;
+* ``qa`` with several gold answers (``--require-exhausted``): the relation
+  that gave each answer ends with the ``no further records`` sentinel in the
+  trace (behind a Freebase CVT ``m/...``: the relation that reached the CVTs). The teacher knows how many answers there are from
+  the hints; the student must learn to stop at the sentinel instead;
 * ``qa``: the answer matches the gold answer (``utils.answer_normalization``;
   ``--accept partial`` also keeps answers that are a correct subset, useful for
   WebQSP/CWQ questions with many answers);
@@ -48,6 +52,76 @@ COUNT_RESULT = re.compile(r"^= *(\d+)", re.M)
 YES_NO = {"yes", "no"}
 LEAK = re.compile(r"\b(hints?|hinted|gold|correct answer|provided answer|given answer|"
                   r"teacher|dataset|sparql|program)\b", re.I)
+
+
+ANGLE_ITEM = re.compile(r"<([^<>]*)>|([,;])")
+CVT = re.compile(r"^[mg][/.]\w+$")
+
+
+def card_segments(trace):
+    """``(subject, relation, objects)`` of every relation in the angle-format
+    fact cards ``<S> <r1> <o> , <o> ; <r2> <o> .``; the sentinel stays in
+    ``objects`` (the decoder's ``triples`` drop it)."""
+    out = []
+    for block in FACT_BLOCK.findall(trace):
+        items = ANGLE_ITEM.findall(block)
+        if len(items) < 3 or not items[0][0]:
+            continue
+        subject, rel, objs, expect_rel = items[0][0].strip(), None, [], True
+        for name, sep in items[1:]:
+            if sep == ";":
+                if rel is not None:
+                    out.append((subject, rel, objs))
+                rel, objs, expect_rel = None, [], True
+            elif sep == ",":
+                continue
+            elif expect_rel:
+                rel, expect_rel = name.strip(), False
+            else:
+                objs.append(name.strip())
+        if rel is not None:
+            out.append((subject, rel, objs))
+    return out
+
+
+def _same(a, b):
+    return entity_key(a) == entity_key(b) or verify_answer([a], [b]).normalized_match
+
+
+def exhausted(prediction, trace):
+    """Every answer comes from a relation the trace read up to the sentinel
+    (behind a CVT: the relation that reached the CVT)."""
+    segs = card_segments(trace)
+    done = {(s.lower(), r.lower()) for s, r, objs in segs if SENTINEL_WORDS in objs}
+
+    def closed(s, r):
+        return (s.lower(), r.lower()) in done
+
+    for answer in prediction:
+        a = str(answer).strip()
+        if a.lower() in YES_NO:
+            continue
+        ok = False
+        for s, r, objs in segs:
+            if not any(_same(a, o) for o in objs if o != SENTINEL_WORDS):
+                continue
+            if CVT.match(s):
+                # behind a CVT (one marriage, one sibling...) the list to read to
+                # the end is the relation that reached the CVTs
+                ok = any(closed(s2, r2) for s2, r2, o2 in segs if s in o2)
+            else:
+                ok = closed(s, r)
+            if ok:
+                break
+        if not ok:
+            return False
+    return True
+
+
+def empty_relations(trace):
+    """Relations whose only value is the sentinel (nothing retrieved)."""
+    bare = sum(SENTINEL_WORDS in b and len(ANGLE_ITEM.findall(b)) < 3 for b in FACT_BLOCK.findall(trace))
+    return bare + sum(objs == [SENTINEL_WORDS] for _, _, objs in card_segments(trace))
 
 
 def outside_facts(text):
@@ -109,7 +183,7 @@ def check(row, fmt):
         return False, "leak"
     if "i don't know" in str(prediction[0]).lower():
         return False, "dont_know"
-    if trace.count(SENTINEL_WORDS) > MAX_SENTINELS:
+    if empty_relations(trace) > MAX_SENTINELS:
         return False, "sentinels"
     if lone_homonym(trace):
         return False, "homonym not listed"
@@ -124,6 +198,9 @@ def check(row, fmt):
         return True, "ok"
     result = verify_answer(prediction, s["answer"], dataset=s["dataset"], question=s["question"])
     if result.normalized_match or result.strict_match:
+        if REQUIRE_EXHAUSTED == "all" or (REQUIRE_EXHAUSTED == "multi" and len(s["answer"]) > 1):
+            if not exhausted(prediction, trace):
+                return False, "not_exhausted"
         return True, "ok"
     if ACCEPT == "partial" and result.partial_match:
         return True, "ok_partial"
@@ -133,10 +210,11 @@ def check(row, fmt):
 ACCEPT = "exact"
 MAX_SENTINELS = 2
 REQUIRE_GROUNDED = True
+REQUIRE_EXHAUSTED = "none"
 
 
 def main():
-    global ACCEPT, MAX_SENTINELS, REQUIRE_GROUNDED
+    global ACCEPT, MAX_SENTINELS, REQUIRE_GROUNDED, REQUIRE_EXHAUSTED
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("logs", nargs="+")
     parser.add_argument("--student-prompt", required=True)
@@ -147,7 +225,11 @@ def main():
     parser.add_argument("--max-sentinels", type=int, default=2)
     parser.add_argument("--no-grounding", action="store_true",
                         help="do not require the answer to appear in the retrieved facts")
+    parser.add_argument("--require-exhausted", choices=["none", "multi", "all"], default="none",
+                        help="keep qa traces only if each answer's relation was read up to the "
+                             "sentinel: on questions with several gold answers (multi) or on all")
     args = parser.parse_args()
+    REQUIRE_EXHAUSTED = args.require_exhausted
     ACCEPT, MAX_SENTINELS = args.accept, args.max_sentinels
     REQUIRE_GROUNDED = not args.no_grounding
 

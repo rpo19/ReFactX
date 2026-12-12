@@ -180,7 +180,14 @@
     - When the hint lists several answers, retrieve every one of them before
       answering: a relation can lead to several nodes (`m/...` records such as
       several marriages, terms or places), so open each node the relation
-      reaches, and read each record until `(no further records)`. Answer only
-      once each hinted answer is in a retrieved fact.
+      reaches. Answer only once each hinted answer is in a retrieved fact.
+    - The student does not know how many answers there are: it learns to stop
+      only when a list ends. So read every list that gives the answers (or the
+      `m/...` nodes that lead to them) to its end, even when you already have
+      all the hinted answers: write the values of one relation joined with
+      ` ,` (not a new `;` or a new call for each value), and after the last
+      one write ` ,` again, so that the KB answers `<no further records>`.
+      A call holds at most 10 facts: if it ends first, go on with a new
+      `<fact>` with the same subject and relation.
     - Answer only with what the retrieved facts support, in the answer format
       above. If they do not support the hinted answer, answer `["I don't know."]`.
