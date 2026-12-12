@@ -15,14 +15,18 @@ fact connects:
 * ``S1``  entity: a retrieved fact mentions a question entity;
 * ``H1``  first fact: a retrieved fact links layer 0 to layer 1;
 * ``Hk``  next fact (paths of 2+ hops, e.g. through a CVT): layer k-1 to k;
-* ``AF``  answer fact: every hop of a shortest path was retrieved, so the
-  answer is in a fact reached from the question entity;
+* ``AF``  answer fact: every hop of a shortest path was retrieved, so at
+  least one answer is in a fact reached from the question entity;
+* ``ALL`` all answers: every gold answer appears in a retrieved fact (on
+  multi-answer questions AF alone does not tell a complete answer list from a
+  partial one; ``cov`` is the share of gold answers retrieved);
 * ``found``: an answer appears in any retrieved fact (reached or not);
 * ``acc`` answer: ``evaluation.correct`` (or ``hit``: at least one right
   answer, ``evaluation.precision > 0``).
 
 Rates are conditional on the previous stage (``H1|S1``, ``H2|H1``,
-``acc|AF``), so "finds" (S1 → AF) and "uses" (AF → acc) are separate.
+``ALL|AF``, ``acc|ALL``), so "finds" (S1 → AF → ALL) and "uses" (ALL → acc)
+are separate.
 
     python utils/stage_transitions.py logs/a.out.0 logs/b.out.0 [--dump rows.jsonl]
 """
@@ -111,7 +115,8 @@ def score(row, fmt):
         edges.add((b, a))
         nodes |= {a, b}
     ev = row["evaluation"]
-    res = {"id": s.get("id"), "correct": bool(ev.get("correct")), "hit": (ev.get("precision") or 0) > 0,
+    cov = len(answers & nodes) / len(answers) if answers else 0.0
+    res = {"cov": cov, "all": bool(answers) and cov == 1, "multi": len(answers) > 1, "id": s.get("id"), "correct": bool(ev.get("correct")), "hit": (ev.get("precision") or 0) > 0,
            "s1": bool(q_ent & nodes), "found": bool(answers & nodes), "hops": None}
     if lay is None:
         return res
@@ -145,7 +150,15 @@ def summarize(name, rows):
           f" hit={pct(sum(r['hit'] for r in rows), n)} found={pct(sum(r['found'] for r in rows), n)}")
     print(f"  finds: S1={pct(len(s1), len(with_path))}  H1|S1={pct(len(h1), len(s1))}"
           f"  H2|H1={pct(len(h2), len(multi))} (n={len(multi)})  AF={pct(len(af), len(with_path))}")
-    print(f"  uses:  acc|AF={pct(sum(r['correct'] for r in af), len(af))}"
+    full = [r for r in af if r["all"]]
+    part = [r for r in af if not r["all"]]
+    n_multi = sum(r["multi"] for r in af)
+    print(f"  complete: ALL|AF={pct(len(full), len(af))}"
+          f"  ALL|AF multi-answer={pct(sum(r['all'] for r in af if r['multi']), n_multi)} (n={n_multi})"
+          f"  mean cov|AF={sum(r['cov'] for r in af) / len(af) if af else 0:.2f}")
+    print(f"  uses:  acc|ALL={pct(sum(r['correct'] for r in full), len(full))}"
+          f"  acc|AF,partial={pct(sum(r['correct'] for r in part), len(part))}"
+          f"  acc|AF={pct(sum(r['correct'] for r in af), len(af))}"
           f"  hit|AF={pct(sum(r['hit'] for r in af), len(af))}"
           f"  acc|notAF={pct(sum(r['correct'] for r in no_af), len(no_af))}"
           f"  hit|notAF={pct(sum(r['hit'] for r in no_af), len(no_af))}")
