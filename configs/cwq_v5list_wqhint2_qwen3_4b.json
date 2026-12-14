@@ -24,7 +24,7 @@
   "dataset": "rmanluo/RoG-cwq",
   "dataset_split": "test",
   "answer_key": "answer",
-  "sample_index_file": "configs/samples/webqsp_test_100_seed42.json",
+  "sample_index_file": "configs/samples/cwq_test_100_seed42.json",
   "id_key": "id",
   "tablename": "qwen3fbwikiprops",
   "experiment_name": "cwq_v5list_wqhint2_qwen3_4b",
