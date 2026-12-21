@@ -1,0 +1,48 @@
+{
+  "output": null,
+  "log_dir": "logs",
+  "model_name": "Qwen/Qwen3.6-35B-A3B",
+  "prompt": "prompts/prompt_qwen36_angular2_nothink.yaml",
+  "wandb": false,
+  "unconstrained_generation": false,
+  "sentinel": true,
+  "count_pattern": "<count>",
+  "debug": false,
+  "debug_states": false,
+  "continue": true,
+  "http_rootcert": null,
+  "thinking": false,
+  "num_beams": 1,
+  "batch_size": 1,
+  "n": 100,
+  "generation_config": {
+    "max_new_tokens": 2048,
+    "do_sample": true,
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "min_p": 0.0,
+    "repetition_penalty": 1.0
+  },
+  "dataset": "rpozzi/mintaka",
+  "dataset_config": "default",
+  "dataset_split": "test",
+  "dataset_revision": "refs/convert/parquet",
+  "answer_key": "answerText",
+  "sample_index_file": "configs/samples/mintaka_test_100_seed42.json",
+  "id_key": "id",
+  "tablename": "qwen36",
+  "experiment_name": "llamacpp_prelim100_mintaka_qwen36_35b3_q8",
+  "backend": "llama_cpp",
+  "llama_cpp": {
+    "model_path": "hf://ggml-org/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q8_0.gguf",
+    "n_gpu_layers": -1,
+    "tensor_split": [
+      1,
+      1
+    ],
+    "n_cpu_moe": 10,
+    "cpu_moe_placement": "spread",
+    "n_ctx": 8192
+  }
+}

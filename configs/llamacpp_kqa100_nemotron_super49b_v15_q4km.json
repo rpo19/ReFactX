@@ -1,0 +1,45 @@
+{
+  "output": null,
+  "log_dir": "logs",
+  "model_name": "nvidia/Llama-3_3-Nemotron-Super-49B-v1_5",
+  "prompt": "prompts/prompt_kqa_pro_teacher_v4_nothinksys.yaml",
+  "wandb": false,
+  "unconstrained_generation": false,
+  "sentinel": true,
+  "count_pattern": "<count>",
+  "debug": false,
+  "debug_states": false,
+  "continue": true,
+  "http_rootcert": null,
+  "thinking": false,
+  "num_beams": 1,
+  "batch_size": 1,
+  "n": 100,
+  "generation_config": {
+    "max_new_tokens": 1024,
+    "do_sample": false
+  },
+  "dataset": "json",
+  "dataset_split": "train",
+  "answer_key": "answer",
+  "experiment_name": "llamacpp_kqa100_nemotron_super49b_v15_q4km",
+  "max_tool_calls": 8,
+  "data_files": "configs/samples/kqapro_val_100_seed42.jsonl",
+  "choices_key": "choices",
+  "index_path": "/workspace/data/kqa_pro/kqapro_llama31_8b_qualifiers_statement.pkl",
+  "index_rules": {
+    "triples": "/workspace/data/kqa_pro/qualifiers_statement/kqa_pro_triples_qualifiers_statement.txt.gz",
+    "rules": "configs/rules/kqa_inverse.yaml"
+  },
+  "backend": "llama_cpp",
+  "llama_cpp": {
+    "model_path": "hf://bartowski/nvidia_Llama-3_3-Nemotron-Super-49B-v1_5-GGUF/nvidia_Llama-3_3-Nemotron-Super-49B-v1_5-Q4_K_M.gguf",
+    "n_gpu_layers": 64,
+    "tensor_split": [
+      1,
+      1
+    ],
+    "n_ctx": 2048
+  },
+  "index_tokenizer": "auto"
+}

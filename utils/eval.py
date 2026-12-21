@@ -106,7 +106,9 @@ def calculate_metrics(prediction, input_sample, answer_key='answer', lowercase=T
 @click.option("--flush", "flush_output", is_flag=True, help="Flush the output log after each batch.")
 @click.option("--no-cuda", is_flag=True, help="Allow running without CUDA (default: require CUDA).")
 def main(config_path, flush_output, no_cuda):
-    if not no_cuda and not torch.cuda.is_available():
+    with open(config_path) as f:
+        _backend = json.load(f).get("backend", "hf")
+    if not no_cuda and _backend == "hf" and not torch.cuda.is_available():
         raise click.ClickException(
             "CUDA is required by default but is not available. "
             "Use --no-cuda only when a CPU run is intentional."
@@ -130,85 +132,108 @@ def main(config_path, flush_output, no_cuda):
         tokenizer = AutoTokenizer.from_pretrained(cfg["model_name"], padding_side='left')
     except Exception as e:
         print('exc vlm', e)
-        processor = AutoProcessor.from_pretrained(cfg["model_name"], padding_side='left')
-        tokenizer = processor.tokenizer
+        try:
+            processor = AutoProcessor.from_pretrained(cfg["model_name"], padding_side='left')
+            tokenizer = processor.tokenizer
+        except Exception as e2:
+            # e.g. nemotron-nas: the config needs remote code, the tokenizer files do not
+            print('exc processor', e2, '-> PreTrainedTokenizerFast')
+            from transformers import PreTrainedTokenizerFast
+            processor = None
+            tokenizer = PreTrainedTokenizerFast.from_pretrained(cfg["model_name"], padding_side='left')
 
-    device = cfg.get("device", "auto")
-    # "auto"/"balanced"/"balanced_low_0"/"sequential" are resolved by accelerate;
-    # an explicit {"layer": "cuda:1", ...} map is passed through untouched. Note that
-    # inputs are moved to model.device (the device holding the first parameter), so
-    # "balanced_low_0" must not be used unless the embedding layer is kept on GPU 0.
-    device_map = cfg.get("device_map", "auto" if device == "auto" else None)
-    max_memory = cfg.get("max_memory", None)
-    if max_memory is not None:
-        # JSON object keys are always strings, but accelerate only accepts integer
-        # device ids (or "cpu"/"disk") as max_memory keys.
-        max_memory = {int(k) if str(k).isdigit() else k: v for k, v in max_memory.items()}
+    backend = cfg.get("backend", "hf")
+    if backend == "llama_cpp":
+        # GGUF via llama.cpp: layers split over GPUs and system RAM
+        # (n_gpu_layers / tensor_split / override_tensor / n_cpu_moe in cfg["llama_cpp"]).
+        from refactx.llamacpp_backend import LlamaCppModel
+        assert not cfg.get("adapter_path"), \
+            'adapter_path is HF-only; for llama.cpp convert the adapter to GGUF and set llama_cpp.lora_path'
+        assert cfg.get("batch_size", 1) == 1, 'llama_cpp backend requires batch_size 1'
+        assert not cfg.get("own_beam") and cfg.get("num_beams", 1) == 1, \
+            'llama_cpp backend supports greedy/sampling only (num_beams 1)'
+        llama_cfg = dict(cfg["llama_cpp"])
+        model = LlamaCppModel(**llama_cfg)
+        model.check_tokenizer(tokenizer)
+        print(f"llama.cpp model {llama_cfg['model_path']} (n_vocab {model.n_vocab}, "
+              f"overrides {model.override_tensor})")
+    else:
+        device = cfg.get("device", "auto")
+        # "auto"/"balanced"/"balanced_low_0"/"sequential" are resolved by accelerate;
+        # an explicit {"layer": "cuda:1", ...} map is passed through untouched. Note that
+        # inputs are moved to model.device (the device holding the first parameter), so
+        # "balanced_low_0" must not be used unless the embedding layer is kept on GPU 0.
+        device_map = cfg.get("device_map", "auto" if device == "auto" else None)
+        max_memory = cfg.get("max_memory", None)
+        if max_memory is not None:
+            # JSON object keys are always strings, but accelerate only accepts integer
+            # device ids (or "cpu"/"disk") as max_memory keys.
+            max_memory = {int(k) if str(k).isdigit() else k: v for k, v in max_memory.items()}
 
-    dtype_map = {
-        "bfloat16": torch.bfloat16,
-        "float16": torch.float16,
-        "float32": torch.float32,
-    }
+        dtype_map = {
+            "bfloat16": torch.bfloat16,
+            "float16": torch.float16,
+            "float32": torch.float32,
+        }
 
-    torch_dtype = dtype_map.get(
-        cfg.get("model_dtype", "float16"),
-        torch.float16,
-    )
-    if (
-        torch_dtype == torch.bfloat16
-        and torch.cuda.is_available()
-        and torch.cuda.get_device_capability()[0] < 8
-    ):
-        print("bfloat16 is unsupported on this GPU; using float16 instead.")
-        torch_dtype = torch.float16
+        torch_dtype = dtype_map.get(
+            cfg.get("model_dtype", "float16"),
+            torch.float16,
+        )
+        if (
+            torch_dtype == torch.bfloat16
+            and torch.cuda.is_available()
+            and torch.cuda.get_device_capability()[0] < 8
+        ):
+            print("bfloat16 is unsupported on this GPU; using float16 instead.")
+            torch_dtype = torch.float16
 
-    try:
-        if device_map is not None:
-            model = AutoModelForCausalLM.from_pretrained(
-                cfg["model_name"],
-                device_map=device_map,
-                max_memory=max_memory,
-                dtype=torch_dtype,
-            )
-        else:
-            model = AutoModelForCausalLM.from_pretrained(cfg["model_name"], dtype=torch_dtype).to(device)
-    except Exception as e:
-        print('exc loading model, trying VLM path', type(e), e)
-        if device_map is not None:
-            model = AutoModelForImageTextToText.from_pretrained(
-                cfg["model_name"],
-                device_map=device_map,
-                max_memory=max_memory,
-                dtype=torch_dtype,
-            )
-        else:
-            model = AutoModelForImageTextToText.from_pretrained(cfg["model_name"], dtype=torch_dtype).to(device)
+        try:
+            if device_map is not None:
+                model = AutoModelForCausalLM.from_pretrained(
+                    cfg["model_name"],
+                    device_map=device_map,
+                    max_memory=max_memory,
+                    dtype=torch_dtype,
+                )
+            else:
+                model = AutoModelForCausalLM.from_pretrained(cfg["model_name"], dtype=torch_dtype).to(device)
+        except Exception as e:
+            print('exc loading model, trying VLM path', type(e), e)
+            if device_map is not None:
+                model = AutoModelForImageTextToText.from_pretrained(
+                    cfg["model_name"],
+                    device_map=device_map,
+                    max_memory=max_memory,
+                    dtype=torch_dtype,
+                )
+            else:
+                model = AutoModelForImageTextToText.from_pretrained(cfg["model_name"], dtype=torch_dtype).to(device)
 
-    hf_device_map = getattr(model, "hf_device_map", None)
-    if hf_device_map is not None:
-        per_device = {}
-        for module_name, module_device in hf_device_map.items():
-            per_device.setdefault(str(module_device), []).append(module_name)
-        print(f"Resolved device_map ({device_map}):")
-        for module_device in sorted(per_device):
-            names = per_device[module_device]
-            print(f"  {module_device}: {len(names)} modules (e.g. {names[0]})")
+        hf_device_map = getattr(model, "hf_device_map", None)
+        if hf_device_map is not None:
+            per_device = {}
+            for module_name, module_device in hf_device_map.items():
+                per_device.setdefault(str(module_device), []).append(module_name)
+            print(f"Resolved device_map ({device_map}):")
+            for module_device in sorted(per_device):
+                names = per_device[module_device]
+                print(f"  {module_device}: {len(names)} modules (e.g. {names[0]})")
 
-    adapter_path = cfg.get("adapter_path")
-    if adapter_path:
-        from peft import PeftModel
-        print(f"Loading LoRA adapter: {adapter_path}")
-        model = PeftModel.from_pretrained(model, adapter_path, is_trainable=False)
-        model = model.merge_and_unload(safe_merge=True)
-        model = model.to(torch_dtype)
-        print("Adapter loaded and merged into the base model.")
+        adapter_path = cfg.get("adapter_path")
+        if adapter_path:
+            from peft import PeftModel
+            print(f"Loading LoRA adapter: {adapter_path}")
+            model = PeftModel.from_pretrained(model, adapter_path, is_trainable=False)
+            model = model.merge_and_unload(safe_merge=True)
+            model = model.to(torch_dtype)
+            print("Adapter loaded and merged into the base model.")
 
-    try:
-        patch_model(model)
-    except Exception as e:
-        print(f"Skipping patch_model: {type(e).__name__}: {e}")
-    model.eval()
+        try:
+            patch_model(model)
+        except Exception as e:
+            print(f"Skipping patch_model: {type(e).__name__}: {e}")
+        model.eval()
 
     prompt_path = cfg.get("prompt", "prompts/prompt_qwen36_angular2.json")
     PROMPT_TEMPLATE = refactx.load_prompt(prompt_path)
@@ -251,19 +276,38 @@ def main(config_path, flush_output, no_cuda):
             separator = '&' if '?' in index_path else '?'
             index_path = f'{index_path}{separator}tablename={tablename}'
 
+        # index_tokenizer: the tokenizer the index was built with ("auto" = read it
+        # from the pickle metadata). If it differs from the model's, the index is
+        # walked in bytes (refactx/bytewalk.py): one index serves every tokenizer.
+        index_tokenizer = tokenizer
+        index_tok_name = cfg.get("index_tokenizer")
+        if index_tok_name == "auto":
+            assert index_path.endswith(".pkl"), 'index_tokenizer "auto" needs a .pkl index; give the tokenizer name instead'
+            import pickle
+            with open(index_path.split("?")[0], "rb") as fd:
+                index_tok_name = pickle.load(fd).get("tokenizer_name")
+        if index_tok_name and index_tok_name != getattr(tokenizer, "name_or_path", None):
+            index_tokenizer = AutoTokenizer.from_pretrained(index_tok_name)
+            if index_tokenizer.get_vocab() == tokenizer.get_vocab():
+                index_tokenizer = tokenizer  # same vocabulary: no walk needed
+
         index_kwargs = {}
         if index_path.startswith(("http://", "https://")):
             index_kwargs["rootcert"] = cfg.get("http_rootcert")
         elif not index_path.startswith(("postgres://", "postgresql://")):
-            index_kwargs["tokenizer"] = tokenizer
+            index_kwargs["tokenizer"] = index_tokenizer
         index = refactx.load_index(index_path, **index_kwargs)
-        index.set_tokenizer(tokenizer)
+        index.set_tokenizer(index_tokenizer)
         if cfg.get("index_rules"):
             # Derived relations (e.g. inverses) applied in memory; see refactx/rules.py.
             from refactx.rules import build_rules_index
             rules_cfg = cfg["index_rules"]
-            index = build_rules_index(index, rules_cfg["triples"], rules_cfg["rules"], tokenizer,
+            index = build_rules_index(index, rules_cfg["triples"], rules_cfg["rules"], index_tokenizer,
                                       fact_format=cfg.get("fact_format", "angle"))
+        if index_tokenizer is not tokenizer:
+            from refactx.bytewalk import ByteWalkIndex
+            index = ByteWalkIndex(index, index_tokenizer, tokenizer)
+            print(f"Byte-walking an index built with {index_tok_name} using {tokenizer.name_or_path} tokens")
 
     if tokenizer.pad_token is None:
         # e.g. Llama 3: no pad token; padding is only used for batching.
@@ -281,6 +325,20 @@ def main(config_path, flush_output, no_cuda):
     # KV cache must stay on: without it generation is ~2.7x slower.
     generation_config.setdefault('use_cache', True)
     cfg['generation_config'] = generation_config
+
+    if backend == "llama_cpp":
+        # stop on the tokenizer eos plus the model's generation_config eos list
+        # (e.g. Gemma's <turn|>), minus "not_stop_tokens": tokens that only pause
+        # for a tool result (Gemma's <|tool_response>), which ReFactX never waits for
+        from transformers import GenerationConfig
+        llama_stop_ids = {eos_token_id}
+        try:
+            extra = GenerationConfig.from_pretrained(cfg["model_name"]).eos_token_id
+            llama_stop_ids |= set(extra if isinstance(extra, list) else [extra] if extra is not None else [])
+        except OSError:
+            pass
+        llama_stop_ids -= {tokenizer.convert_tokens_to_ids(t) for t in cfg.get("not_stop_tokens", [])}
+        print("stop tokens:", tokenizer.convert_ids_to_tokens(sorted(llama_stop_ids)))
 
     metadata = {**cfg, 'date': get_utc_date_and_time(), 'prompt_length': prompt_length}
 
@@ -535,6 +593,16 @@ def main(config_path, flush_output, no_cuda):
                     refactx.get_constrained_states().states[0][0] = best_state
                     seq = prompt_ids + gen + ([] if hit_max else [eos_token_id])
                     output = torch.tensor([seq], device=batch_inputs.input_ids.device)
+                elif backend == "llama_cpp":
+                    prompt_ids = batch_inputs.input_ids[0].tolist()
+                    gen = model.generate(
+                        prompt_ids,
+                        logits_processor=logits_processor_list,
+                        **{**generation_config, "eos_token_id": sorted(llama_stop_ids)},
+                    )
+                    if gen and gen[-1] in llama_stop_ids:
+                        gen[-1] = eos_token_id  # e.g. Gemma's <turn|>: cut where eos is cut below
+                    output = torch.tensor([prompt_ids + gen])
                 else:
                     output = model.generate(
                         **batch_inputs,

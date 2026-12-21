@@ -1,0 +1,50 @@
+{
+  "output": null,
+  "log_dir": "logs",
+  "model_name": "google/gemma-4-26B-A4B-it",
+  "prompt": "prompts/prompt_kqa_pro_teacher_v4.yaml",
+  "wandb": false,
+  "unconstrained_generation": false,
+  "sentinel": true,
+  "count_pattern": "<count>",
+  "debug": false,
+  "debug_states": false,
+  "continue": true,
+  "http_rootcert": null,
+  "thinking": false,
+  "num_beams": 1,
+  "batch_size": 1,
+  "n": 100,
+  "generation_config": {
+    "max_new_tokens": 1024,
+    "do_sample": false
+  },
+  "dataset": "json",
+  "dataset_split": "train",
+  "answer_key": "answer",
+  "experiment_name": "llamacpp_kqa100_gemma4_26b4_q8",
+  "max_tool_calls": 8,
+  "data_files": "configs/samples/kqapro_val_100_seed42.jsonl",
+  "choices_key": "choices",
+  "index_path": "/workspace/data/kqa_pro/kqapro_qwen3_4b_2507_qualifiers_statement.pkl",
+  "index_rules": {
+    "triples": "/workspace/data/kqa_pro/qualifiers_statement/kqa_pro_triples_qualifiers_statement.txt.gz",
+    "rules": "configs/rules/kqa_inverse.yaml"
+  },
+  "backend": "llama_cpp",
+  "llama_cpp": {
+    "model_path": "hf://unsloth/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-Q8_0.gguf",
+    "n_gpu_layers": -1,
+    "tensor_split": [
+      1,
+      1
+    ],
+    "n_ctx": 8192,
+    "n_cpu_moe": 6,
+    "cpu_moe_placement": "spread"
+  },
+  "index_tokenizer": "auto",
+  "not_stop_tokens": [
+    "<|tool_response>"
+  ]
+}
