@@ -577,6 +577,14 @@ def main(config_path, flush_output, no_cuda):
                         num_beams=proc_beams,
                         num_batches=len(questions),
                     )
+                    if cfg.get("thinking_end_pattern"):
+                        # facts retrieved while reasoning may be retrieved again in the
+                        # answer: the duplicate cache is cleared when reasoning ends.
+                        # Matched like the state does: last tokens, lowercase, no spaces.
+                        end = "".join(cfg["thinking_end_pattern"].split()).lower()
+                        for batch_states in refactx.get_constrained_states().states:
+                            for st in batch_states:
+                                st.thinking_end_pattern = end
 
                 if first_inputs is None:
                     first_inputs = batch_inputs

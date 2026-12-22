@@ -43,5 +43,6 @@
   },
   "index_tokenizer": "auto",
   "add_special_tokens": false,
-  "stop_only_after": "</answer>"
+  "stop_only_after": "</answer>",
+  "thinking_end_pattern": "<|eom|><|start|>assistant to=user<|message|>"
 }

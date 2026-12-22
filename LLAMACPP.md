@@ -79,7 +79,7 @@ Other ~30B models, same set and settings (Q8_0, llama.cpp, 2x T4 + RAM):
 | Qwen3.8-27B | dense | 63 | 30 | 90% | 60 |
 | Qwen3-30B-A3B-Instruct-2507 | MoE, 3B active | 62 | 23 | 81% | 9 |
 | granite-4.1-30b | dense | 54 | 32 | 79% | 37 |
-| Muse-Glimmer-30B (low reasoning, `stop_only_after`, byte walk)* | dense | 55 | 40 | 92% | 100 |
+| Muse-Glimmer-30B (low reasoning, `stop_only_after`, `thinking_end_pattern`, byte walk) | dense | 56 | 39 | 92% | 89 |
 | gemma-4-26B-A4B-it (byte walk)* | MoE, 4B active | 31 | 25 | 41% | 24 |
 
 Gemma does not follow the prompt format zero-shot (its own tool-call markup, 33/100 hit
@@ -89,6 +89,10 @@ the llama.cpp path stops on the tokenizer eos plus the `generation_config` eos l
 Muse-Glimmer-30B is not run like the others. With reasoning skipped (`assistant_prefix` ` to=user<|message|>`)
 it never retrieves a fact (0/100 correct). With `Reasoning strength: low` it ends its turn after the first
 `<fact>`, as if waiting for a tool result; `"stop_only_after": "</answer>"` masks the stop tokens until then.
+It also retrieves facts while reasoning (9/100 questions) and retrieves them again in the answer;
+`"thinking_end_pattern": "<|eom|><|start|>assistant to=user<|message|>"` clears the duplicate cache at
+that switch (the decoder default is `</think>`). Without it, deduplication made Muse loop and give up (52).
+Before the byte-walk fix below it scored 55, helped by the duplicates.
 **Fixed: duplicate facts with the byte walk.** Visited facts were matched on model tokens, but the walk allows
 every token split of a text, so a fact already generated could be generated again with another split.
 `ByteWalkIndex.visited_counts` now matches them on bytes (`tests/test_bytewalk.py`).
