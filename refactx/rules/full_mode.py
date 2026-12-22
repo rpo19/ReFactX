@@ -27,6 +27,8 @@ from refactx.generate import (ConstrainedLogitsProcessor, ConstrainedStateList,
                               KnowledgeGraphGeneration, arrow_escape)
 from refactx.index import DictIndex
 from refactx.rules.generation import RuleGeneration
+from refactx.rules.show import (ANSWER_REF_PATTERNS, SHOW_OPEN, HeadRefGeneration,
+                                answer_rows)
 from refactx.rules.token_mask import SortedVocab, raw_tokenizer
 
 KG_OPEN, KG_CLOSE = "<kg>", " </kg>\n"
@@ -37,6 +39,29 @@ def fill_schema(messages, descriptions, placeholder="{SCHEMA}"):
     """Replace ``{SCHEMA}`` in the prompt with one line per predicate."""
     block = "\n".join("- " + d for d in descriptions)
     return [dict(m, content=m["content"].replace(placeholder, block)) for m in messages]
+
+
+def budget_text(max_calls, warn_at=0):
+    """The prompt line stating the tool-call budget enforced by :class:`ToolCallCap`."""
+    if not max_calls:
+        return ""
+    text = ("You can make at most %d tool calls (`<kg>`, `<rule>` and `<show>` together); then "
+            "you must answer." % max_calls)
+    if warn_at:
+        text += " When %d are left you will be told." % warn_at
+    return text
+
+
+def fill_budget(messages, max_calls, warn_at=0, placeholder="{BUDGET}"):
+    """Replace ``{BUDGET}`` with :func:`budget_text` (the line is dropped with no budget)."""
+    text = budget_text(max_calls, warn_at)
+    out = []
+    for m in messages:
+        c = m["content"]
+        if not text:
+            c = "\n".join(l for l in c.split("\n") if l.strip() != placeholder)
+        out.append(dict(m, content=c.replace(placeholder, text)))
+    return out
 
 
 def build_entity_index(tokenizer, entities):
@@ -64,7 +89,8 @@ def kg_callbacks(kg):
 
 def build_full_mode_processor(tokenizer, kg, entity_index=None, kg_mode=True,
                               rule_mode=True, num_beams=1, num_batches=1,
-                              kg_kwargs=None, rule_kwargs=None):
+                              kg_kwargs=None, rule_kwargs=None, show_mode=True,
+                              answer_ref=True):
     """A ConstrainedLogitsProcessor with the ``<kg>`` and ``<rule>`` patterns."""
     states = ConstrainedStateList('auto', num_beams=num_beams, num_batches=num_batches,
                                   debug_tokenizer=tokenizer)
@@ -84,15 +110,23 @@ def build_full_mode_processor(tokenizer, kg, entity_index=None, kg_mode=True,
         cfg = dict(close_text=RULE_CLOSE, vocab=SortedVocab.for_tokenizer(tokenizer))
         cfg.update(rule_kwargs or {})
         processor.add_pattern(RULE_OPEN, RuleGeneration, kg=kg, **cfg)
+        # the rows of a rule head: listed on request, or used as the answer
+        if show_mode:
+            processor.add_pattern(SHOW_OPEN, HeadRefGeneration, mode="show", vocab=cfg["vocab"])
+        if answer_ref:
+            for pattern in ANSWER_REF_PATTERNS:
+                processor.add_pattern(pattern, HeadRefGeneration, mode="answer",
+                                      vocab=cfg["vocab"])
     return processor
 
 
 # --------------------------------------------------------------------- trace
-_BLOCK = re.compile(r"(<kg>.*?</kg>|<rule>.*?</rule>|<result>.*?</result>|<answer>.*?</answer>)",
+_BLOCK = re.compile(r"(<kg>.*?</kg>|<rule>.*?</rule>|<show>.*?</show>|<result>.*?</result>|"
+                    r"<answer>.*?</answer>)",
                     re.DOTALL)
-COLORS = {"free": "#00000000", "kg": "#cfe8ff", "rule": "#ffe3b3",
+COLORS = {"free": "#00000000", "kg": "#cfe8ff", "rule": "#ffe3b3", "show": "#f3e0e0",
           "result": "#d9f2d0", "answer": "#eadcff"}
-LABELS = {"kg": "KG mode", "rule": "RULE mode", "result": "Vadalog result",
+LABELS = {"kg": "KG mode", "rule": "RULE mode", "show": "SHOW", "result": "Vadalog result",
           "answer": "answer"}
 
 
@@ -102,7 +136,7 @@ def segments(text):
     for piece in _BLOCK.split(text):
         if not piece:
             continue
-        for mode in ("kg", "rule", "result", "answer"):
+        for mode in ("kg", "rule", "show", "result", "answer"):
             if piece.startswith("<%s>" % mode):
                 out.append((mode, piece))
                 break
@@ -120,7 +154,9 @@ class Trace:
     seconds: float = 0.0
     n_tokens: int = 0
     kg: object = None
-    capped: bool = False                            # cut by ToolCallCap
+    capped: bool = False                            # answer forced by ToolCallCap
+    warned: bool = False                            # ToolCallCap warning shown
+    shows: list = field(default_factory=list)       # HeadRefGeneration objects (<show>)
 
     @property
     def segments(self):
@@ -130,6 +166,25 @@ class Trace:
     def answer(self):
         m = re.search(r"<answer>\s*(.*?)\s*</answer>", self.text, re.DOTALL)
         return m.group(1) if m else None
+
+    @property
+    def answer_head(self):
+        """The head of ``<answer> @head </answer>``, or None."""
+        m = re.fullmatch(r"@([A-Za-z_][A-Za-z0-9_]*)", (self.answer or "").strip())
+        return m.group(1) if m else None
+
+    @property
+    def answer_values(self):
+        """The answer composed by the system from the rows of ``answer_head``
+        (see :func:`refactx.rules.show.answer_rows`); None without a reference."""
+        head = self.answer_head
+        if head is None:
+            return None
+        for r in reversed(self.rules):
+            res = r.result
+            if res is not None and res.ok and res.registered and res.head == head:
+                return answer_rows(res)
+        return []
 
     def relation_kind(self, relation):
         """'stored', 'derived' (Vadalog program) or 'rule' (written in this answer)."""
@@ -211,38 +266,80 @@ class PresencePenalty:
 
 
 class ToolCallCap:
-    """After ``max_kg`` closed ``<kg>`` blocks, force ``force_text`` (the
-    ``<answer>`` opening) right after the last ``</kg>``; the answer itself
-    stays free.  Applied after the constraint processor, so it only acts at
-    the free position that follows a block.  ``fired[b]`` tells whether row
-    ``b`` was cut."""
+    """A hard budget on tool calls, shared by ``<kg>`` and ``<rule>``.
 
-    def __init__(self, tokenizer, prompt_len, max_kg=15, force_text="\n<answer>\n",
-                 close=KG_CLOSE):
+    A call is counted when its block closes (``</kg>``, or the ``</result>``
+    that follows every ``<rule>``).  After ``max_calls`` calls ``force_text``
+    (the ``<answer>`` opening) is forced right after the last block; from the
+    moment ``<answer>`` is written, by the model or forced, no new tool call
+    can start (the first tokens of ``<kg>`` / ``<rule>`` are blocked, ``</``
+    stays allowed).  With ``warn_at`` = k > 0, ``warn_text`` is forced once,
+    right after the call that leaves k calls.  Applied after the constraint
+    processor, so it only acts at the free positions between blocks.
+    ``fired[b]`` / ``warned[b]`` / ``calls[b]`` record what happened in row b.
+    Same behaviour as ``max_tool_calls`` in feat/sentinel-count-branches."""
+
+    # no tag inside: forced tokens are generated text, a "<rule>" here would open a block
+    WARN_TEXT = ("[{left} tool calls left: if you are reading facts one by one, write ONE rule "
+                 "that gives the answer, or answer now.]\n")
+
+    def __init__(self, tokenizer, prompt_len, max_calls=15, warn_at=0,
+                 force_text="\n<answer>\n", warn_text=None,
+                 closes=(KG_CLOSE, " </result>\n"), block_texts=("<", " <")):
         self.tok = raw_tokenizer(tokenizer)
-        self.prompt_len, self.max_kg, self.close = prompt_len, max_kg, close
-        self.force_ids = self.tok.encode(force_text, add_special_tokens=False)
-        self.start = {}                       # row -> generated length when forcing began
-        self.fired = {}
+        self.prompt_len, self.max_calls, self.warn_at = prompt_len, max_calls, warn_at
+        self.closes = closes
+        enc = lambda t: self.tok.encode(t, add_special_tokens=False)
+        self.force_ids = enc(force_text)
+        self.warn_ids = enc((warn_text or self.WARN_TEXT).format(left=warn_at)) if warn_at else []
+        self.block_ids = sorted({enc(t)[0] for t in block_texts if len(enc(t)) == 1})
+        self.queue, self.kind, self.answered = {}, {}, {}
+        self.fired, self.warned, self.calls, self.seen = {}, {}, {}, {}
+
+    def _start(self, scores, b, ids, kind):
+        self.queue[b], self.kind[b] = list(ids), kind
+        self._step(scores, b)
+
+    def _step(self, scores, b):
+        """Force the next queued token; the answer opening ends with ``answered``."""
+        token = self.queue[b].pop(0)
+        keep = scores[b, token].clone()
+        scores[b, :] = -float("inf")
+        scores[b, token] = keep if keep > -float("inf") else 0.0
+        if not self.queue[b] and self.kind[b] == "answer":
+            self.answered[b] = True
+
+    TAIL = 16          # tokens decoded per step: enough for "<answer>" and the closes
 
     def __call__(self, input_ids, scores):
         for b in range(input_ids.shape[0]):
+            if self.queue.get(b):
+                self._step(scores, b)
+                continue
+            if self.answered.get(b):
+                scores[b, self.block_ids] = -float("inf")
+                continue
             gen = input_ids[b, self.prompt_len:]
             n = gen.shape[0]
-            if b not in self.start:
-                if n == 0:
-                    continue
-                text = self.tok.decode(gen, skip_special_tokens=True)
-                if (not text.endswith(self.close) or "<answer>" in text
-                        or text.count(self.close.strip()) < self.max_kg):
-                    continue
-                self.start[b] = n
+            if n == 0 or self.seen.get(b) == n:
+                continue
+            self.seen[b] = n
+            # incremental: only the last tokens are decoded; each close is counted
+            # once, at the step where the text ends with it
+            tail = self.tok.decode(gen[-self.TAIL:], skip_special_tokens=True)
+            if "<answer>" in tail:
+                self.answered[b] = True
+                scores[b, self.block_ids] = -float("inf")
+                continue
+            if not tail.endswith(self.closes):
+                continue
+            calls = self.calls[b] = self.calls.get(b, 0) + 1
+            if calls >= self.max_calls:
                 self.fired[b] = True
-            k = n - self.start[b]
-            if k < len(self.force_ids):
-                keep = scores[b, self.force_ids[k]].clone()
-                scores[b, :] = -float("inf")
-                scores[b, self.force_ids[k]] = keep if keep > -float("inf") else 0.0
+                self._start(scores, b, self.force_ids, "answer")
+            elif self.warn_ids and not self.warned.get(b) and self.max_calls - calls <= self.warn_at:
+                self.warned[b] = True
+                self._start(scores, b, self.warn_ids, "warn")
         return scores
 
 
@@ -269,9 +366,10 @@ class FullModeSession:
 
     def ask(self, question, max_new_tokens=768, do_sample=False, thinking=False,
             keep_rules=False, streamer=None, constrained=True, presence_penalty=0.0,
-            max_kg=0, **gen_kwargs):
-        """``max_kg`` > 0: after that many ``<kg>`` calls only ``<answer>`` is
-        allowed (see :class:`ToolCallCap`); ``Trace.capped`` records it."""
+            max_calls=0, warn_at=0, **gen_kwargs):
+        """``max_calls`` > 0: a hard budget on ``<kg>`` + ``<rule>`` calls, with an
+        optional warning ``warn_at`` calls before the end (see :class:`ToolCallCap`);
+        ``Trace.capped`` / ``warned`` / ``n_calls`` record it."""
         import torch
         if not keep_rules:
             self.kg.reset_rules()
@@ -285,8 +383,9 @@ class FullModeSession:
             # before the constraint mask, so a forced token stays the only option
             procs.insert(0, PresencePenalty(presence_penalty, inputs.input_ids.shape[1]))
         cap = None
-        if max_kg:
-            cap = ToolCallCap(self.tokenizer, inputs.input_ids.shape[1], max_kg=max_kg)
+        if max_calls:
+            cap = ToolCallCap(self.tokenizer, inputs.input_ids.shape[1], max_calls=max_calls,
+                              warn_at=warn_at)
             procs.append(cap)
         t0 = time.time()
         with torch.no_grad():
@@ -300,12 +399,16 @@ class FullModeSession:
         history = list(state.generation_history)
         if state.active_generation is not None:
             history.append(state.active_generation)
-        paths, rules = [], []
+        paths, rules, shows = [], [], []
         for g in history:
             if isinstance(g, KnowledgeGraphGeneration):
                 paths.extend(g.generated_path_metadata)
             elif isinstance(g, RuleGeneration):
                 rules.append(g)
-        trace = Trace(question, text, paths, rules, time.time() - t0, len(gen), self.kg)
-        trace.capped = bool(cap and cap.fired.get(0))
+            elif isinstance(g, HeadRefGeneration) and g.mode == "show":
+                shows.append(g)
+        trace = Trace(question, text, paths, rules, time.time() - t0, len(gen), self.kg,
+                      shows=shows)
+        if cap is not None:
+            trace.capped, trace.warned = bool(cap.fired.get(0)), bool(cap.warned.get(0))
         return trace

@@ -415,28 +415,174 @@ def test_kg_block_refuses_a_fact_that_does_not_exist(kg):
         _walk_kg(kg, " b -- own --> a </kg>\n")                         # b owns only c
 
 
-def test_tool_call_cap_forces_answer():
+def _cap_run(cap, tok, prompt, text, max_steps=60):
+    """Feed ``text`` token by token (as generation does), then follow the forced
+    tokens; returns (forced text, last scores row)."""
     import torch
+    ids, row = list(prompt), None
+    for t in tok.encode(text, add_special_tokens=False):
+        row = cap(torch.tensor([ids]), torch.zeros(1, len(tok)))[0]
+        ids.append(t)
+    forced = []
+    for _ in range(max_steps):
+        row = cap(torch.tensor([ids + forced]), torch.zeros(1, len(tok)))[0]
+        allowed = (row > -float("inf")).nonzero().flatten().tolist()
+        if len(allowed) != 1:
+            break
+        forced.append(allowed[0])
+    return tok.decode(forced), row
+
+
+def test_tool_call_cap_forces_answer():
     from refactx.rules.full_mode import ToolCallCap, KG_CLOSE
     tok = _tokenizer()
     prompt = tok.encode("Q?", add_special_tokens=False)
-    one = "<kg> a -- r --> b" + KG_CLOSE
-    cap = ToolCallCap(tok, len(prompt), max_kg=2)
-    vocab = len(tok)
+    kg = "<kg> a -- r --> b" + KG_CLOSE
+    rule = "<rule> n(X) :- r(X, _). </rule>\n<result> 3 facts </result>\n"
+    cap = lambda: ToolCallCap(tok, len(prompt), max_calls=3)
+    c = cap()
+    forced, _ = _cap_run(c, tok, prompt, kg)
+    assert forced == "" and not c.fired and c.calls[0] == 1
+    c = cap()
+    forced, _ = _cap_run(c, tok, prompt, kg + "ok\n" + kg + "x")
+    assert forced == "" and c.calls[0] == 2                   # not right after a close
+    c = cap()
+    forced, row = _cap_run(c, tok, prompt, kg + rule + "ok\n" + kg)   # 2 <kg> + 1 <rule>
+    assert forced == "\n<answer>\n" and c.fired[0] and c.calls[0] == 3
+    # inside the answer: new tool openings are blocked, "</" (to close it) is not
+    for t in ("<", " <"):
+        ids = tok.encode(t, add_special_tokens=False)
+        if len(ids) == 1:
+            assert row[ids[0]] == -float("inf")
+    close = tok.encode("</answer>", add_special_tokens=False)[0]
+    if close not in c.block_ids:
+        assert row[close] == 0
 
-    def step(text, extra=()):
-        ids = torch.tensor([prompt + tok.encode(text, add_special_tokens=False) + list(extra)])
-        return cap(ids, torch.zeros(1, vocab))
 
-    assert (step(one)[0] == 0).all()                 # 1 call: untouched
-    assert (step(one + "ok\n" + one + "x")[0] == 0).all()   # not right after a close
-    text = one + "ok\n" + one
-    forced = []
-    for _ in range(len(cap.force_ids) + 1):
-        s = step(text, forced)[0]
-        allowed = (s > -float("inf")).nonzero().flatten().tolist()
-        if len(allowed) == vocab:
-            break
-        assert len(allowed) == 1
-        forced.append(allowed[0])
-    assert tok.decode(forced) == "\n<answer>\n" and cap.fired[0]
+def test_tool_call_cap_warning_and_self_answer():
+    from refactx.rules.full_mode import ToolCallCap, KG_CLOSE
+    tok = _tokenizer()
+    prompt = tok.encode("Q?", add_special_tokens=False)
+    kg = "<kg> a -- r --> b" + KG_CLOSE
+    cap = ToolCallCap(tok, len(prompt), max_calls=4, warn_at=2)
+    forced, _ = _cap_run(cap, tok, prompt, kg + kg)           # 2 left -> warning
+    assert forced.startswith("[2 tool calls left") and "<" not in forced and cap.warned[0]
+    cap = ToolCallCap(tok, len(prompt), max_calls=4, warn_at=2)
+    forced, _ = _cap_run(cap, tok, prompt, kg + kg + forced + kg)   # warned once only
+    assert forced == "" and cap.calls[0] == 3 and not cap.fired
+    # an answer the model opens itself also blocks new tools
+    cap = ToolCallCap(tok, len(prompt), max_calls=4)
+    _, row = _cap_run(cap, tok, prompt, kg + "<answer>\n")
+    assert all(row[i] == -float("inf") for i in cap.block_ids) and not cap.fired
+
+
+
+
+def test_count_only_result_for_every_head():
+    from refactx.rules.vadalog_kg import RuleResult
+    binary = RuleResult("r", head="n", arity=2, rows=[("a", 1), ("b", 2)], ok=True)
+    unary = RuleResult("r", head="ans", arity=1, rows=[("x",), ("y",)], ok=True)
+    assert binary.summary(0) == "2 facts" and unary.summary(0) == "2 facts"
+
+
+FORCED = object()
+
+
+def _drive(processor, tok, script, extra=()):
+    """Run a full-mode answer through ``processor`` (and ``extra`` processors)
+    without a model.  ``script`` alternates model text (every token must be
+    allowed) and ``FORCED`` (follow the forced tokens until generation is free).
+    Returns (text, forced pieces)."""
+    import torch
+    ids = tok.encode("Q?", add_special_tokens=False)
+    forced_pieces, vocab = [], len(tok)
+
+    memo = {}
+
+    def step():                     # the processors see each length once, as in generate()
+        if len(ids) not in memo:
+            scores = processor(torch.tensor([ids]), torch.zeros(1, vocab))
+            for p in extra:
+                scores = p(torch.tensor([ids]), scores)
+            memo[len(ids)] = (scores[0] > -float("inf")).nonzero().flatten().tolist()
+        return memo[len(ids)]
+
+    for piece in script:
+        if piece is FORCED:
+            got = []
+            while True:
+                allowed = step()
+                if len(allowed) != 1:
+                    break
+                got.append(allowed[0])
+                ids.append(allowed[0])
+            forced_pieces.append(tok.decode(got))
+            continue
+        for t in tok.encode(piece, add_special_tokens=False):
+            allowed = step()
+            assert t in allowed, (tok.decode(ids[-8:]), tok.decode([t]))
+            ids.append(t)
+    return tok.decode(ids), forced_pieces
+
+
+def _show_processor(kg, tok):
+    from refactx.rules.full_mode import build_full_mode_processor
+    return build_full_mode_processor(tok, kg, kg_mode=False, rule_kwargs=dict(show_results=0))
+
+
+RULE = ' big(X) :- own(X, "c", P), P > 20.'          # a, b, d: 3 facts
+
+
+def test_show_lists_rows_of_a_registered_head(kg):
+    tok = _tokenizer()
+    _, forced = _drive(_show_processor(kg, tok), tok,
+                       ["Rule.\n<rule>", RULE, FORCED, "<show>", " big[:2]", FORCED])
+    assert forced[0].strip().startswith("</rule>") and "<result> 3 facts </result>" in forced[0]
+    assert forced[1].startswith(" </show>") and "3 facts, 1-2: " in forced[1]
+    assert "and 1 more" in forced[1]
+    kg.reset_rules()
+    _, forced = _drive(_show_processor(kg, tok), tok,
+                       ["<rule>", RULE, FORCED, "<show>", " big[1:3]", FORCED])
+    assert "3 facts, 2-3: " in forced[1] and "more" not in forced[1]
+
+
+def test_show_and_answer_refuse_unregistered_heads(kg):
+    tok = _tokenizer()
+    for opener, name in (("<show>", " own[:2]"), ("<show>", " control[:2]"),
+                         ("<show>", " bigg[:2]"), ("\n<answer> @", "own </answer>")):
+        kg.reset_rules()                                  # stored / derived / not a head
+        with pytest.raises(AssertionError):
+            _drive(_show_processor(kg, tok), tok, ["<rule>", RULE, FORCED, opener, name])
+    kg.reset_rules()
+    _drive(_show_processor(kg, tok), tok, ["<rule>", RULE, FORCED, "<show>", " big[:2]"])
+    # with no rule yet, <show> is closed with an error
+    kg.reset_rules()
+    _, forced = _drive(_show_processor(kg, tok), tok, ["<show>", FORCED])
+    assert "error: no relation defined by a rule yet" in forced[0]
+
+
+def test_answer_by_reference_is_composed_by_the_system(kg):
+    from refactx.rules.full_mode import Trace
+    tok = _tokenizer()
+    proc = _show_processor(kg, tok)
+    text, _ = _drive(proc, tok, ["<rule>", RULE, FORCED, "\n<answer> @", "big", " </answer>"])
+    state = proc.states[0, 0]
+    rules = [g for g in state.generation_history if g.__class__.__name__ == "RuleGeneration"]
+    t = Trace("q", text[len("Q?"):], rules=rules, kg=kg)
+    assert t.answer_head == "big" and sorted(t.answer_values) == ["a", "b", "d"]
+    assert Trace("q", '<answer>\n["x"]\n</answer>').answer_values is None
+    # a binary head cannot be the answer (its rows are not the answers)
+    kg.reset_rules()
+    with pytest.raises(AssertionError):
+        _drive(_show_processor(kg, tok), tok,
+               ["<rule>", ' own2(X, Y) :- own(X, Y, P).', FORCED, "\n<answer> @", "own2 </answer>"])
+
+
+def test_show_counts_in_the_budget(kg):
+    from refactx.rules.full_mode import ToolCallCap
+    tok = _tokenizer()
+    proc = _show_processor(kg, tok)
+    cap = ToolCallCap(tok, len(tok.encode("Q?", add_special_tokens=False)), max_calls=2)
+    _, forced = _drive(proc, tok, ["<rule>", RULE, FORCED, "<show>", " big[:1]", FORCED],
+                       extra=[cap])
+    assert forced[1].endswith("</result>\n\n<answer>\n") and cap.fired[0] and cap.calls[0] == 2

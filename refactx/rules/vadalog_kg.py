@@ -98,10 +98,12 @@ class RuleResult:
     seconds: float = 0.0
 
     def summary(self, k=5):
+        """``k`` facts listed; ``k=0`` is count-only, for every head: the facts
+        are read with ``<kg>``, ``<show>`` or ``<answer> @head``."""
         if not self.ok:
             return "error: %s" % self.error
         n = len(self.rows)
-        if k == 0:                       # count-only mode: the facts are read with <kg>
+        if k == 0:
             return "%d fact%s" % (n, "" if n == 1 else "s")
         shown = "; ".join(fmt_fact(self.head, r) for r in self.rows[:k])
         more = " ... and %d more not shown" % (n - k) if n > k else ""

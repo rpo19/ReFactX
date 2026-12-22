@@ -40,10 +40,25 @@
 
     {SCHEMA}
 
+    ## Tool 3 - `<show>`: look at the facts of a relation you defined
+    Write `<show>`, the name of a relation defined by your `<rule>` and a slice; the system lists them:
+
+    <show> new_relation[:5] </show>
+    <result> 41 facts, 1-5: ... </result>
+
+    `[5:10]` shows the next ones. `<show>` counts as a tool call.
+
+    ## Answering with a relation
+    When the answer is ALL the facts of a relation with ONE argument that you defined, do not copy
+    them: write `<answer> @new_relation </answer>` and the system answers with all its values.
+    Use it for long lists; the relation must hold exactly the answers, so put the entity of the
+    question as a constant in its body.
+
     ## Method
     1. Say in one sentence what is needed.
     2. Use ONE tool call at a time. Read the result, then answer as soon as possible. Never repeat a call.
     3. The choices list candidate answers; the answer must come from the knowledge base.
+    {BUDGET}
 
     ## Answer format
     <answer>
@@ -127,5 +142,13 @@
     <answer>
     ["yes"]
     </answer>
+
+    User: Which films did Steven Spielberg direct?
+    A long list: one rule with exactly the answers, then the answer by reference.
+    <rule> ans(F) :- director(F, "Steven Spielberg"). </rule>
+    <result> 34 facts: ans("Jaws"); ans("Jurassic Park"); ... and 32 more not shown </result>
+    These are films by Spielberg: the relation holds the answers.
+
+    <answer> @ans </answer>
 
     Now answer the user question with as few tool calls as possible.
