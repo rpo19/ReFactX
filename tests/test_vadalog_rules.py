@@ -413,3 +413,30 @@ def test_kg_block_refuses_a_fact_that_does_not_exist(kg):
     tok = _tokenizer()
     with pytest.raises(AssertionError):
         _walk_kg(kg, " b -- own --> a </kg>\n")                         # b owns only c
+
+
+def test_tool_call_cap_forces_answer():
+    import torch
+    from refactx.rules.full_mode import ToolCallCap, KG_CLOSE
+    tok = _tokenizer()
+    prompt = tok.encode("Q?", add_special_tokens=False)
+    one = "<kg> a -- r --> b" + KG_CLOSE
+    cap = ToolCallCap(tok, len(prompt), max_kg=2)
+    vocab = len(tok)
+
+    def step(text, extra=()):
+        ids = torch.tensor([prompt + tok.encode(text, add_special_tokens=False) + list(extra)])
+        return cap(ids, torch.zeros(1, vocab))
+
+    assert (step(one)[0] == 0).all()                 # 1 call: untouched
+    assert (step(one + "ok\n" + one + "x")[0] == 0).all()   # not right after a close
+    text = one + "ok\n" + one
+    forced = []
+    for _ in range(len(cap.force_ids) + 1):
+        s = step(text, forced)[0]
+        allowed = (s > -float("inf")).nonzero().flatten().tolist()
+        if len(allowed) == vocab:
+            break
+        assert len(allowed) == 1
+        forced.append(allowed[0])
+    assert tok.decode(forced) == "\n<answer>\n" and cap.fired[0]

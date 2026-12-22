@@ -120,6 +120,7 @@ class Trace:
     seconds: float = 0.0
     n_tokens: int = 0
     kg: object = None
+    capped: bool = False                            # cut by ToolCallCap
 
     @property
     def segments(self):
@@ -209,6 +210,42 @@ class PresencePenalty:
         return scores - self.penalty * seen.to(scores.dtype)
 
 
+class ToolCallCap:
+    """After ``max_kg`` closed ``<kg>`` blocks, force ``force_text`` (the
+    ``<answer>`` opening) right after the last ``</kg>``; the answer itself
+    stays free.  Applied after the constraint processor, so it only acts at
+    the free position that follows a block.  ``fired[b]`` tells whether row
+    ``b`` was cut."""
+
+    def __init__(self, tokenizer, prompt_len, max_kg=15, force_text="\n<answer>\n",
+                 close=KG_CLOSE):
+        self.tok = raw_tokenizer(tokenizer)
+        self.prompt_len, self.max_kg, self.close = prompt_len, max_kg, close
+        self.force_ids = self.tok.encode(force_text, add_special_tokens=False)
+        self.start = {}                       # row -> generated length when forcing began
+        self.fired = {}
+
+    def __call__(self, input_ids, scores):
+        for b in range(input_ids.shape[0]):
+            gen = input_ids[b, self.prompt_len:]
+            n = gen.shape[0]
+            if b not in self.start:
+                if n == 0:
+                    continue
+                text = self.tok.decode(gen, skip_special_tokens=True)
+                if (not text.endswith(self.close) or "<answer>" in text
+                        or text.count(self.close.strip()) < self.max_kg):
+                    continue
+                self.start[b] = n
+                self.fired[b] = True
+            k = n - self.start[b]
+            if k < len(self.force_ids):
+                keep = scores[b, self.force_ids[k]].clone()
+                scores[b, :] = -float("inf")
+                scores[b, self.force_ids[k]] = keep if keep > -float("inf") else 0.0
+        return scores
+
+
 # Qwen3.5 model card, instruct (non-thinking) mode, general tasks
 QWEN35_NOTHINK_SAMPLING = dict(temperature=0.7, top_p=0.8, top_k=20, min_p=0.0,
                                presence_penalty=1.5)
@@ -232,7 +269,9 @@ class FullModeSession:
 
     def ask(self, question, max_new_tokens=768, do_sample=False, thinking=False,
             keep_rules=False, streamer=None, constrained=True, presence_penalty=0.0,
-            **gen_kwargs):
+            max_kg=0, **gen_kwargs):
+        """``max_kg`` > 0: after that many ``<kg>`` calls only ``<answer>`` is
+        allowed (see :class:`ToolCallCap`); ``Trace.capped`` records it."""
         import torch
         if not keep_rules:
             self.kg.reset_rules()
@@ -245,6 +284,10 @@ class FullModeSession:
         if presence_penalty:
             # before the constraint mask, so a forced token stays the only option
             procs.insert(0, PresencePenalty(presence_penalty, inputs.input_ids.shape[1]))
+        cap = None
+        if max_kg:
+            cap = ToolCallCap(self.tokenizer, inputs.input_ids.shape[1], max_kg=max_kg)
+            procs.append(cap)
         t0 = time.time()
         with torch.no_grad():
             out = self.model.generate(
@@ -263,4 +306,6 @@ class FullModeSession:
                 paths.extend(g.generated_path_metadata)
             elif isinstance(g, RuleGeneration):
                 rules.append(g)
-        return Trace(question, text, paths, rules, time.time() - t0, len(gen), self.kg)
+        trace = Trace(question, text, paths, rules, time.time() - t0, len(gen), self.kg)
+        trace.capped = bool(cap and cap.fired.get(0))
+        return trace

@@ -101,6 +101,8 @@ class RuleResult:
         if not self.ok:
             return "error: %s" % self.error
         n = len(self.rows)
+        if k == 0:                       # count-only mode: the facts are read with <kg>
+            return "%d fact%s" % (n, "" if n == 1 else "s")
         shown = "; ".join(fmt_fact(self.head, r) for r in self.rows[:k])
         more = " ... and %d more not shown" % (n - k) if n > k else ""
         return "%d fact%s%s%s" % (n, "" if n == 1 else "s",
