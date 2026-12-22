@@ -11,7 +11,9 @@ byte strings whose edges are A tokens.  For a model with tokenizer B:
   that position, found by a joint walk of the A trie and of a byte trie of the
   B vocabulary;
 * the count of a B token (number of facts below it, used for deduplication,
-  "no further records" and counts) is the sum of the A subtrees it reaches.
+  "no further records" and counts) is the sum of the A subtrees it reaches;
+* facts already generated are matched on bytes too (``visited_counts``), so a
+  fact cannot be generated again with another token split.
 
 No re-tokenization of the KB is needed, so one index serves every model.  The
 walk is exact on bytes: the result equals that of a trie built natively with
@@ -162,6 +164,46 @@ class ByteWalkIndex:
         for c, n in children.items():
             if self.A[c][:1] and self.A[c][0] in node:
                 self._expand(prefix, c, 0, node, n, state, result)
+
+    # -------------------------------------------------------------- visited facts
+    @staticmethod
+    def _leaves(level, prefix=()):
+        """Token sequences stored in a DictIndex tree (``[count, items]``)."""
+        seq = list(prefix)
+        for item in level[1]:
+            if isinstance(item, dict):
+                for tok, sub in item.items():
+                    yield from ByteWalkIndex._leaves(sub, seq + [tok])
+                return
+            seq.append(item)
+        if level[0]:
+            yield seq
+
+    def visited_counts(self, cache_index, sequence, candidates):
+        """{model token: number of facts already generated below it}, on bytes.
+
+        The decoder records generated facts as model tokens, but the walk allows
+        every token split of a text, so counting visits per token (as for a native
+        index) misses the same fact generated with another split.  Like
+        ``next_tokens``, a count here is the number of facts whose bytes start with
+        those of ``sequence`` + the token.
+        """
+        tree = getattr(cache_index, "tree", None)
+        if not tree or not tree[0]:
+            return {}
+        prefix = b"".join(self.B[t] for t in sequence)
+        facts = {b"".join(self.B[t] for t in leaf) for leaf in self._leaves(tree)}
+        facts = [f[len(prefix):] for f in facts if f.startswith(prefix)]
+        if not facts:
+            return {}
+        out = {}
+        for tok in candidates:
+            tb = self.B[tok]
+            if tb:
+                n = sum(1 for f in facts if f.startswith(tb))
+                if n:
+                    out[tok] = n
+        return out
 
     def next_tokens(self, sequence, state=None, **kwargs):
         positions = self.positions(sequence, state)

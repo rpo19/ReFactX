@@ -564,7 +564,10 @@ def main(config_path, flush_output, no_cuda):
                 if assistant_prefix:
                     prompted_batch = [p + assistant_prefix for p in prompted_batch]
 
-                batch_inputs = tokenizer(prompted_batch, return_tensors="pt", padding=True).to(model.device)
+                # "add_special_tokens": false avoids a second BOS when the chat template
+                # already writes one (default true, as in all earlier runs).
+                batch_inputs = tokenizer(prompted_batch, return_tensors="pt", padding=True,
+                                         add_special_tokens=cfg.get("add_special_tokens", True)).to(model.device)
 
                 if constrained_processor is not None:
                     # Keep the processor object stable; only reset its mutable
@@ -595,9 +598,14 @@ def main(config_path, flush_output, no_cuda):
                     output = torch.tensor([seq], device=batch_inputs.input_ids.device)
                 elif backend == "llama_cpp":
                     prompt_ids = batch_inputs.input_ids[0].tolist()
+                    llama_processors = list(logits_processor_list or [])
+                    if cfg.get("stop_only_after"):  # e.g. "</answer>"
+                        from refactx.llamacpp_backend import StopOnlyAfter
+                        llama_processors.append(StopOnlyAfter(
+                            tokenizer, cfg["stop_only_after"], llama_stop_ids, len(prompt_ids)))
                     gen = model.generate(
                         prompt_ids,
-                        logits_processor=logits_processor_list,
+                        logits_processor=llama_processors,
                         **{**generation_config, "eos_token_id": sorted(llama_stop_ids)},
                     )
                     if gen and gen[-1] in llama_stop_ids:

@@ -7,7 +7,7 @@ import torch
 
 pytest.importorskip("llama_cpp")
 
-from refactx.llamacpp_backend import LlamaCppModel, moe_override_patterns  # noqa: E402
+from refactx.llamacpp_backend import LlamaCppModel, StopOnlyAfter, moe_override_patterns  # noqa: E402
 
 
 class _FakeLlama:
@@ -118,3 +118,18 @@ def test_sampling_respects_mask_and_filters():
     assert model._sample(single, 0.7, 20, 0.8, 0.0) == 7
     with pytest.raises(RuntimeError):
         model._sample(torch.full((50,), -math.inf), 0.7, 20, 0.8, 0.0)
+
+
+def test_stop_only_after_text():
+    class Tok:
+        def decode(self, ids):
+            return "".join(chr(97 + int(i)) for i in ids)
+
+    model = _model()
+    # the prompt contains the text ("d"), which must not count: only generated tokens do
+    proc = StopOnlyAfter(Tok(), "d", {7}, prompt_length=2)
+    out = model.generate([3, 6], logits_processor=proc, max_new_tokens=12, eos_token_id=7)
+    assert out == [0, 1, 2, 3, 4, 5, 6, 7]  # 7 masked right after 6, allowed after "d"
+    only_stop = torch.full((1, 8), -math.inf)
+    only_stop[0, 7] = 0.0
+    assert torch.equal(proc(torch.tensor([[3, 6]]), only_stop), only_stop)

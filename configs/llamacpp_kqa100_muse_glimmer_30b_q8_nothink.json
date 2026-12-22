@@ -1,0 +1,47 @@
+{
+  "output": null,
+  "log_dir": "logs",
+  "model_name": "meta-models/Muse-Glimmer-30B",
+  "prompt": "prompts/prompt_kqa_pro_teacher_v4_rslow.yaml",
+  "wandb": false,
+  "unconstrained_generation": false,
+  "sentinel": true,
+  "count_pattern": "<count>",
+  "debug": false,
+  "debug_states": false,
+  "continue": true,
+  "http_rootcert": null,
+  "thinking": false,
+  "num_beams": 1,
+  "batch_size": 1,
+  "n": 100,
+  "generation_config": {
+    "max_new_tokens": 1024,
+    "do_sample": false
+  },
+  "dataset": "json",
+  "dataset_split": "train",
+  "answer_key": "answer",
+  "experiment_name": "llamacpp_kqa100_muse_glimmer_30b_q8_nothink",
+  "max_tool_calls": 8,
+  "data_files": "configs/samples/kqapro_val_100_seed42.jsonl",
+  "choices_key": "choices",
+  "index_path": "/workspace/data/kqa_pro/kqapro_qwen3_4b_2507_qualifiers_statement.pkl",
+  "index_rules": {
+    "triples": "/workspace/data/kqa_pro/qualifiers_statement/kqa_pro_triples_qualifiers_statement.txt.gz",
+    "rules": "configs/rules/kqa_inverse.yaml"
+  },
+  "backend": "llama_cpp",
+  "llama_cpp": {
+    "model_path": "hf://unsloth/Muse-Glimmer-30B-GGUF/Muse-Glimmer-30B-Q8_0.gguf",
+    "n_gpu_layers": 44,
+    "tensor_split": [
+      1,
+      1
+    ],
+    "n_ctx": 2048
+  },
+  "index_tokenizer": "auto",
+  "assistant_prefix": " to=user<|message|>",
+  "add_special_tokens": false
+}

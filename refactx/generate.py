@@ -171,6 +171,15 @@ class FactGeneration(PatternConstrainedGeneration):
         if not self.state.sentinel_remaining:
             self._queue_eot_or_finish()
 
+    def _visited_tokens(self, state, sequence, possible_tokens):
+        """{token: facts already generated below it}.  An index that matches
+        facts on something other than token ids (the byte walk) counts them itself."""
+        visited_counts = getattr(self.index, 'visited_counts', None)
+        if visited_counts is not None:
+            return visited_counts(state.cache_index, sequence, possible_tokens)
+        visited, _ = state.cache_index.next_tokens(sequence)
+        return visited
+
     def _emit_next(self, remaining, mask, mask_idx, on_complete):
         """Constrain the next token in a queued terminal sequence."""
         nxt = remaining.pop(0)
@@ -313,7 +322,7 @@ class FactGeneration(PatternConstrainedGeneration):
             # ---- original behaviour: prune exhausted branches ----
             if self.avoid_duplicates:
                 try:
-                    visited_tokens, _ = state.cache_index.next_tokens(sequence)
+                    visited_tokens = self._visited_tokens(state, sequence, possible_tokens)
                     state.cache_index.subtract_tokens(possible_tokens, visited_tokens)
                 except EmptyIndexException:
                     pass
@@ -374,7 +383,7 @@ class FactGeneration(PatternConstrainedGeneration):
         if self.avoid_duplicates:
             visited_tokens = {}
             try:
-                visited_tokens, _ = state.cache_index.next_tokens(sequence)
+                visited_tokens = self._visited_tokens(state, sequence, possible_tokens)
             except EmptyIndexException:
                 pass
             except TripleNotFoundException:

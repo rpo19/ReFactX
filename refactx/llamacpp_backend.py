@@ -156,6 +156,26 @@ def _build_overrides(specs: Iterable[str]):
     return array, [p for p, _ in entries]
 
 
+class StopOnlyAfter:
+    """Mask the stop tokens until ``text`` has been generated (e.g. ``</answer>``).
+
+    For agentic models that end their turn after a ``<fact>``, waiting for a tool
+    result: in ReFactX the retrieved fact is already in the text.  If a constraint
+    leaves only stop tokens, the scores are returned unchanged.
+    """
+
+    def __init__(self, tokenizer, text: str, stop_ids, prompt_length: int):
+        self.tokenizer, self.text = tokenizer, text
+        self.stop_ids, self.prompt_length = sorted(stop_ids), prompt_length
+
+    def __call__(self, input_ids, scores):
+        if self.text in self.tokenizer.decode(input_ids[0, self.prompt_length:]):
+            return scores
+        masked = scores.clone()
+        masked[:, self.stop_ids] = float("-inf")
+        return masked if torch.isfinite(masked).any() else scores
+
+
 class LlamaCppModel:
     """A GGUF model run by llama.cpp, generating with ReFactX logits processors."""
 
