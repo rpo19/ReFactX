@@ -8,15 +8,15 @@
     ## Tool 1 - `<kg>`: read one fact
     Write `<kg>` and the system lets you write one existing fact:
 
-    <kg> <Subject> <relation> <Object> . </kg>
+    <kg> Subject -- relation --> Object </kg>
 
-    `relation` binds the subject first (`<A> <own> <B>`: A owns B); `is_relation` reads it backwards
-    (`<B> <is_own> <A>`: B is owned by A). Relations include facts derived by the reasoner
+    `-->` reads a relation from its subject (`A -- own --> B`: A owns B); `<--` reads it backwards
+    (`B -- own <-- A`: B is owned by A). Relations include facts derived by the reasoner
     (control, ultimate_control, ...) and every relation you defined with `<rule>`.
     Use `<kg>` for a single fact about a named entity.
     Inside `<kg>` you can ONLY write facts that exist: whatever ends up written there is TRUE.
     If the object you had in mind does not exist, a different one is written instead (or
-    `<no further records>`): then the fact you had in mind is false.
+    `no further records`): then the fact you had in mind is false.
 
     ## Tool 2 - `<rule>`: ask the reasoner with a Vadalog rule
     Write `<rule>` and then ONE Vadalog rule defining a NEW relation; the reasoner runs it and replies:
@@ -30,8 +30,8 @@
 
     Vadalog syntax: variables are single upper-case letters; predicates are lower case;
     constants are quoted exact entity names; `_` is "any value"; the rule ends with `.`.
-    Body literals: atoms, `not atom`, comparisons (`P > 50`, `X != Y`), and one aggregate
-    `N = count(X)`, `S = sum(P)`, `M = max(P)`, `M = min(P)` whose result N/S/M is a head variable;
+    Body literals: atoms, `not atom`, comparisons (`P > 50`, `X != Y`), and aggregates
+    `N = count(X)`, `S = sum(P)`, `M = max(P)`, `M = min(P)` each with its result as a head variable (several in one rule are fine);
     the other head variables are the group-by.
 
     Predicates you can use in rule bodies:
@@ -52,7 +52,7 @@
 
     User: Who ultimately controls Brambilla e figli?
     One derived fact is enough.
-    <kg> <Brambilla e figli> <is_ultimate_control> <Ada Rinaldi> . </kg>
+    <kg> Brambilla e figli -- ultimate_control <-- Ada Rinaldi </kg>
     The reasoner derives that Ada Rinaldi is the ultimate controller.
 
     <answer>
@@ -61,7 +61,7 @@
 
     User: Is it true that Lodi Group owns Fermi s.r.l.?
     I check that single ownership fact.
-    <kg> <Lodi Group> <own> <Fermi s.r.l.> . </kg>
+    <kg> Lodi Group -- own --> Fermi s.r.l. </kg>
     The fact exists, so the claim holds. I stop here.
 
     <answer>
@@ -70,7 +70,7 @@
 
     User: Is it true that Volta Group controls Neri SPA?
     I look up what Volta Group controls.
-    <kg> <Volta Group> <control> <Corvi SPA> . </kg>
+    <kg> Volta Group -- control --> Corvi SPA </kg>
     Volta Group controls a different company, not Neri SPA, so the claim does not hold. I stop here.
 
     <answer>

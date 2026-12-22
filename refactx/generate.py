@@ -295,8 +295,20 @@ class FactGeneration(PatternConstrainedGeneration):
 # KnowledgeGraphGeneration — callback-backed graph traversal
 # ---------------------------------------------------------------------------
 
+def arrow_escape(name):
+    """A name as written in an arrow fact: the separators cannot occur in it."""
+    name = str(name).replace(" -- ", " – ").replace("-->", "→").replace("<--", "←")
+    return name[:-3] + " –" if name.endswith(" --") else name
+
+
 class KnowledgeGraphGeneration(PatternConstrainedGeneration):
     """Generate a graph path as ``<entity> <relation> <object> ...``.
+
+    With ``fact_format='arrow'`` a fact is written ``S -- r --> O`` (or
+    ``S -- r <-- O`` for a relation read backwards, ``O`` being its subject):
+    the relation names returned by ``get_relations`` are then ``"r -->"`` /
+    ``"r <--"``, the entity index holds ``" S --"`` and every object ends with
+    ``eot`` (which also tells ``Acme`` from ``Acme SPA``).
 
     ``index`` contains the initial entity names.  After an entity is selected,
     ``get_relations(entity)`` is called and its result is converted to a
@@ -342,8 +354,17 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
                  relation_metadata=None, object_metadata=None,
                  metadata_filter=None, eot='\\n', avoid_duplicates=True,
                  forbid_revisits=True, sentinel=False,
-                 sentinel_text='no further records>'):
+                 sentinel_text='no further records>', fact_format='angle',
+                 unescape=None):
         super().__init__(state, tokenizer, start_idx)
+        if fact_format not in ('angle', 'arrow'):
+            raise ValueError('fact_format must be angle or arrow')
+        self.arrow = fact_format == 'arrow'
+        if self.arrow and long_chains:
+            raise NotImplementedError('long_chains with the arrow format')
+        if self.arrow and sentinel_text == 'no further records>':
+            sentinel_text = 'no further records'
+        self.unescape = unescape or {}
         if not callable(get_relations) or not callable(get_objects):
             raise TypeError('get_relations and get_objects must be callable')
         self.index = index
@@ -504,7 +525,7 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
         if self.path and self.path[-1].get('entity') == subject \
                 and 'tokens' in self.path[-1]:
             return self.path[-1]['tokens']
-        return tuple(self._encode(' <' + subject + '>'))
+        return tuple(self._encode(self._render(self.ENTITY, subject)))
 
     def _maybe_mark_entity_dead(self, subject):
         """Mark an entity dead once every one of its relations is dead."""
@@ -547,6 +568,18 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
             return False
         return self._memory()['dead_prefix_counts'][tokens] >= total
 
+    def _render(self, kind, name):
+        """How one component is written."""
+        if self.arrow:
+            if kind == self.ENTITY:
+                return ' ' + arrow_escape(name) + ' --'
+            if kind == self.RELATION:
+                return ' ' + name                         # "r -->" / "r <--"
+            return ' ' + arrow_escape(name) + self._decode(self.eot_tokens)
+        # A leading space preserves the conventional ``<S> <R> <O>``
+        # serialization while keeping each phase independently indexed.
+        return '<' + name + '>' if kind == self.ENTITY else ' <' + name + '>'
+
     def _make_index(self, result, kind, subject=None, relation=None):
         dynamic = DictIndex()
         self.phase_names = {}
@@ -555,10 +588,7 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
             metadata = self._metadata_for(kind, name, metadata)
             if not self._accept(kind, name, metadata, subject, relation):
                 continue
-            # A leading space preserves the conventional ``<S> <R> <O>``
-            # serialization while keeping each phase independently indexed.
-            text = '<' + name + '>' if kind == self.ENTITY else ' <' + name + '>'
-            ids = tuple(self._encode(text))
+            ids = tuple(self._encode(self._render(kind, name)))
             if not ids:
                 continue
             dynamic.add(list(ids))
@@ -608,10 +638,15 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
             # A triple has just begun: it is only safe once ``_complete`` runs.
             self._pending_terminal = True
             self.state.incomplete_triples += 1
-        text = ' .' + self._decode(self.eot_tokens)
-        if sentinel:
-            # An explicit object standing for "nothing new down this branch".
-            text = ' <' + self.sentinel_text + text
+        eot = self._decode(self.eot_tokens)
+        if self.arrow:
+            # the object carries the end of the block; a sentinel stands for the object
+            text = ' ' + self.sentinel_text + eot if sentinel else ''
+        else:
+            text = ' .' + eot
+            if sentinel:
+                # An explicit object standing for "nothing new down this branch".
+                text = ' <' + self.sentinel_text + text
         self._terminal = self._encode(text)
         if not self._terminal:
             self._complete(sequence)
@@ -654,7 +689,13 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
         component = sequence[self.phase_start:]
         value = self.phase_names.get(tuple(component))
         if value is None:
-            value = (self._name(self._decode(component)), {})
+            text = self._decode(component)
+            if self.arrow:
+                text = text.strip()
+                text = text[:-2].strip() if text.endswith('--') else text
+                value = (self.unescape.get(text, text), {})
+            else:
+                value = (self._name(text), {})
         name, metadata = value
         if self.phase == self.ENTITY:
             self.path.append({'entity': name, 'metadata': metadata,

@@ -38,11 +38,14 @@ BAD = {  # rule -> the prefix at which it is blocked
     'q(X) :- control(X, "Nope").': 'q(X) :- control(X, "N',         # unknown entity
     'q(X) :- role(X, Y, "cfo").': 'q(X) :- role(X, Y, "cf',         # unknown role
     'own(X, Y) :- control(X, Y).': 'own(',                          # existing predicate
-    'is_x(X) :- control(X, Y).': 'is_x(',                           # inverse prefix
     'q(X) :- control(X, Y), not own(Z, Y, _).': 'q(X) :- control(X, Y), not own(Z',  # unsafe
-    'q(X, N) :- control(X, Y), N = sum(Y).': 'q(X, N) :- control(X, Y), N = sum(Y',  # sum entity
+    # sum needs a bound number: with only entities bound, `sum(` itself is refused
+    'q(X, N) :- control(X, Y), N = sum(Y).': 'q(X, N) :- control(X, Y), N = s',
     'q(X) :- control(X, Y), N = count(Y).': 'q(X) :- control(X, Y), N',  # agg not in head
 }
+
+
+GOOD.append('is_owned(Y) :- own(X, Y, P).')     # is_* is a plain name: <kg> uses arrows
 
 
 @pytest.mark.parametrize("rule", GOOD)
@@ -203,10 +206,51 @@ def test_rule_generation_refuses_a_renamed_repeat(kg):
     # repeating a literal does not make it a new rule; when finishing is the
     # only option left, the block is closed without running the rule
     RuleGeneration(state, tok, 0, kg=kg)._finish(' t(X) :- own(X, "c", P), P > 1000.')
-    gen = RuleGeneration(state, tok, 0, kg=kg, constraint_kwargs=dict(max_body_literals=3))
+    gen = RuleGeneration(state, tok, 0, kg=kg, constraint_kwargs=dict(max_body_literals=3, max_number_digits=4))
     mask = torch.full((1, len(tok)), -math.inf)       # 4 digits, 3 literals: only "." is left
     gen.constrain(tok.encode(' t2(X) :- own(X, "c", P), P > 1000, P > 1000'), mask, 0)
     assert gen.error == "repeat" and (mask[0] == 0).sum() == 1
+
+
+def test_rule_generation_interrupts_a_too_long_rule(kg):
+    """No limits in the constraint: a rule past ``max_rule_tokens`` is closed
+    with an error the model can read."""
+    torch = pytest.importorskip("torch")
+    from refactx.generate import PatternConstrainedState
+    from refactx.index import DictIndex
+    from refactx.rules.generation import RuleGeneration
+    tok = _tokenizer()
+    state = PatternConstrainedState(tok, DictIndex(), DictIndex())
+    seq = tok.encode(" q(X) :- " + ", ".join(["own(X, Y, P)"] * 10))
+    gen = RuleGeneration(state, tok, 0, kg=kg, max_rule_tokens=len(seq))
+    mask = torch.full((1, len(tok)), -math.inf)
+    gen.constrain(seq[:-1], mask, 0)                 # still within the budget
+    assert gen.error is None and (mask[0] == 0).sum() > 1
+    mask = torch.full((1, len(tok)), -math.inf)
+    gen.constrain(seq, mask, 0)
+    assert gen.error == "too long" and (mask[0] == 0).sum() == 1
+    forced = [(mask[0] == 0).nonzero().item()]
+    while not gen.done:
+        mask = torch.full((1, len(tok)), -math.inf)
+        gen.constrain(seq + forced, mask, 0)
+        forced.append((mask[0] == 0).nonzero().item())
+    assert "interrupted" in tok.decode(forced)
+
+
+def test_rule_generation_reads_only_new_characters(kg):
+    """The automaton state is carried from token to token, and matches a
+    full re-read of the rule."""
+    from refactx.generate import PatternConstrainedState
+    from refactx.index import DictIndex
+    from refactx.rules.generation import RuleGeneration
+    tok = _tokenizer()
+    gen = RuleGeneration(PatternConstrainedState(tok, DictIndex(), DictIndex()), tok, 0, kg=kg)
+    c = gen.constraint
+    text = ""
+    for piece in [" big(X)", " :- own(X,", ' "c", P', "), P > 4", "0."]:
+        text += piece
+        assert gen._state_of(text) == c.consume(c.initial, text)
+    assert gen._state_of(" q(") == c.consume(c.initial, " q(")     # not a continuation
 
 
 def test_no_equality_on_aggregate_result(kg):
@@ -273,3 +317,99 @@ def test_aggregates_count_distinct_values():
     # `_` must not become a contributor (it is parsed as a variable `_<n>`)
     assert kg.evaluate('s(X, S) :- own(X, Y, P), role(_, X, _), S = sum(P).').rows == [("a", 70)]
     assert kg.evaluate('v(A) :- own(X, "b", P), role(_, X, _), A = avg(P).').rows == [(60,)]
+
+
+# ------------------------------------------------------- several aggregates
+MULTI_SCHEMA = {"own": ("entity", "entity", "number"), "role": ("entity", "entity", "string")}
+MULTI_BASE = {"own": [("a", "b", 30.0), ("a", "c", 30.0), ("d", "b", 40.0)],
+              "role": [("a", "b", "ceo"), ("a", "b", "auditor"), ("a", "c", "ceo")]}
+
+
+@pytest.mark.parametrize("rule", [
+    'q(X, N, T) :- own(X, Y, P), N = count(Y), T = sum(P).',
+    'q(X, N, T, M) :- own(X, Y, P), N = count(Y), T = sum(P), M = max(P).',
+    'q(X, N, M) :- role(X, Y, R), N = count(Y), M = count(R), N > 1.',
+])
+def test_several_aggregates_are_accepted(rule):
+    c = VadalogRuleConstraint(MULTI_SCHEMA, {"entity": ["a", "b", "c", "d"], "string": ["ceo"]})
+    assert c.first_error(" " + rule) is None and c.accepts(" " + rule)
+
+
+@pytest.mark.parametrize("rule,blocked_at", [
+    # an aggregate result is not a join variable, nor the argument of another aggregate
+    ('q(X, N) :- own(X, Y, P), N = count(Y), own(X, Y, N).', 'q(X, N) :- own(X, Y, P), N = count(Y), own(X, Y, N'),
+    ('q(X, N, M) :- own(X, Y, P), N = count(Y), M = max(N).', 'q(X, N, M) :- own(X, Y, P), N = count(Y), M = max(N'),
+])
+def test_aggregate_results_are_not_reused(rule, blocked_at):
+    c = VadalogRuleConstraint(MULTI_SCHEMA, {"entity": ["a", "b", "c", "d"]})
+    assert c.first_error(" " + rule) == len(" " + blocked_at) - 1
+
+
+def test_several_aggregates_have_set_semantics():
+    """Two equal stakes both count in the sum; two roles in one company count once."""
+    pytest.importorskip("vadalog")
+    from refactx.rules.vadalog_kg import VadalogKG
+    kg = VadalogKG("", MULTI_BASE, MULTI_SCHEMA, [], ["a", "b", "c", "d"],
+                   constants={"string": ["ceo", "auditor"]}, verbose=False)
+    res = kg.evaluate("q(X, N, T, M) :- own(X, Y, P), N = count(Y), T = sum(P), M = max(P).")
+    assert res.ok and sorted(res.rows) == [("a", 2, 60.0, 30.0), ("d", 1, 40.0, 40.0)]
+    res = kg.evaluate("r(X, N, M) :- role(X, Y, R), N = count(Y), M = count(R).")
+    assert res.ok and sorted(res.rows) == [("a", 2, 2)]
+
+
+# ------------------------------------------------------------ <kg>: arrow facts
+def test_kg_relations_have_a_direction(kg):
+    assert kg.relations_of("a") == [("control", "-->"), ("own", "-->"), ("role", "<--")]
+    assert kg.relations_of("c") == [("control", "<--"), ("own", "<--")]
+    assert kg.objects("c", "control", "<--") == ["a"]
+    assert sorted(kg.objects("a", "own", "-->")) == ["b", "c"]
+
+
+def test_a_relation_named_is_x_wins_over_the_inverse(kg):
+    res = kg.add_rule("is_own(X, Y) :- own(Y, X, P).")
+    assert res.ok and res.registered
+    assert kg.get("b", "is_own") == ["a"]            # the rule, i.e. what owns b
+    assert "is_own" in kg.properties("b")
+    kg.reset_rules()
+
+
+def _walk_kg(kg, text):
+    """Feed ``text`` token by token to a <kg> block; every token must be allowed."""
+    torch = pytest.importorskip("torch")
+    from refactx.generate import KnowledgeGraphGeneration, PatternConstrainedState
+    from refactx.index import DictIndex
+    from refactx.rules.full_mode import KG_CLOSE, build_entity_index, kg_callbacks
+    tok = _tokenizer()
+    state = PatternConstrainedState(tok, DictIndex(), DictIndex())
+    get_relations, get_objects = kg_callbacks(kg)
+    gen = KnowledgeGraphGeneration(state, tok, 0, build_entity_index(tok, kg.entities()),
+                                   get_relations, get_objects, eot=KG_CLOSE, sentinel=True,
+                                   fact_format="arrow")
+    seq = tok.encode(text)
+    for i in range(len(seq)):
+        mask = torch.full((1, len(tok)), -math.inf)
+        gen.constrain(seq[:i], mask, 0)
+        assert mask[0, seq[i]] == 0, (tok.decode(seq[:i]), tok.decode([seq[i]]))
+    return gen, seq
+
+
+@pytest.mark.parametrize("text,hop", [
+    (" a -- own --> b </kg>\n", ("a", "own -->", "b")),
+    (" c -- control <-- a </kg>\n", ("c", "control <--", "a")),        # read backwards
+    (" a -- control --> c </kg>\n", ("a", "control -->", "c")),        # derived, not stored
+])
+def test_kg_block_writes_arrow_facts(kg, text, hop):
+    import torch
+    gen, seq = _walk_kg(kg, text)
+    mask = torch.full((1, 100000), -math.inf)
+    gen.constrain(seq, mask, 0)
+    assert gen.done
+    path = gen.generated_path_metadata[-1][0]
+    assert (path["entity"], path["relation"], path["object"]) == hop
+
+
+def test_kg_block_refuses_a_fact_that_does_not_exist(kg):
+    torch = pytest.importorskip("torch")
+    tok = _tokenizer()
+    with pytest.raises(AssertionError):
+        _walk_kg(kg, " b -- own --> a </kg>\n")                         # b owns only c

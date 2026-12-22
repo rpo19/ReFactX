@@ -17,6 +17,11 @@ rule is complete the class
 2. forces the closing tag and a ``<result> ... </result>`` block with what
    Vadalog derived -- the model reads it like a tool answer and goes on in
    free generation.
+
+The constraint itself has no length limits (any number of literals, head
+arguments, digits).  A rule longer than ``max_rule_tokens`` tokens is
+interrupted instead: the block is closed and the model reads an error in the
+``<result>`` block, so a runaway rule cannot eat the generation budget.
 """
 from __future__ import annotations
 
@@ -32,7 +37,7 @@ class RuleGeneration(PatternConstrainedGeneration):
     def __init__(self, state, tokenizer, start_idx, kg, close_text=" </rule>\n",
                  result_open="<result> ", result_close=" </result>\n",
                  show_results=20, register=True, execute=True, vocab=None,
-                 constraint_kwargs=None, forbid_repeats=True):
+                 constraint_kwargs=None, forbid_repeats=True, max_rule_tokens=256):
         super().__init__(state, tokenizer, start_idx)
         self.kg = kg
         self.close_text = close_text
@@ -51,6 +56,10 @@ class RuleGeneration(PatternConstrainedGeneration):
         self.steps = []            # per generated token: (#allowed, seconds)
         self.mask_seconds = 0.0
         self.error = None
+        self.max_rule_tokens = max_rule_tokens
+        # the automaton state of the text read so far: each step only reads
+        # the new characters instead of the whole rule again
+        self._text, self._subset = "", self.constraint.initial
         # refuse a rule that only renames an earlier rule of the same answer
         self.forbid_repeats = forbid_repeats
         self.blocked = 0           # tokens removed for that reason
@@ -125,6 +134,24 @@ class RuleGeneration(PatternConstrainedGeneration):
         args = head[head.find("("):] if sep else head
         return args, frozenset(lit.strip() for lit in cls._literals(body))
 
+    def _close_with_error(self, error, message, text, mask, mask_idx):
+        """Close the block without running the rule; the model reads ``message``."""
+        self.error = error
+        self.rule_text = text.strip()
+        self.state.rule_blocks.append(self)
+        self._forced = self._encode(self.close_text + self.result_open
+                                    + message + self.result_close)
+        self._emit_forced(mask, mask_idx)
+
+    def _state_of(self, text):
+        """Automaton state after ``text``, reading only what was added."""
+        if text.startswith(self._text):
+            subset = self.constraint.consume(self._subset, text[len(self._text):])
+        else:                                   # decoding changed earlier characters
+            subset = self.constraint.consume(self.constraint.initial, text)
+        self._text, self._subset = text, subset
+        return subset
+
     def _seen(self):
         return {self.rule_key(b.rule_text): b.rule_text for b in self.state.rule_blocks
                 if b.rule_text and b.error is None}
@@ -150,22 +177,24 @@ class RuleGeneration(PatternConstrainedGeneration):
             return
         t0 = time.perf_counter()
         text = self._decode(sequence)
-        subset = self.constraint.consume(self.constraint.initial, text)
+        subset = self._state_of(text)
         if subset and self.constraint.accepting(subset):
             self._finish(text)
             self._emit_forced(mask, mask_idx)
+            return
+        if len(sequence) >= self.max_rule_tokens:
+            self._close_with_error(
+                "too long", "error: rule interrupted after %d tokens without being "
+                "completed; write a shorter rule" % self.max_rule_tokens,
+                text, mask, mask_idx)
             return
         allowed = self.vocab.allowed(self.constraint, subset, self._cc,
                                      limit=mask.shape[-1]) if subset else []
         if not allowed:
             # Should not happen (every reachable prefix is completable); close
             # the block instead of letting the model run away.
-            self.error = "dead prefix: %r" % text
-            self.rule_text = text.strip()
-            self.state.rule_blocks.append(self)
-            self._forced = self._encode(self.close_text + self.result_open
-                                        + "error: incomplete rule" + self.result_close)
-            self._emit_forced(mask, mask_idx)
+            self._close_with_error("dead prefix: %r" % text, "error: incomplete rule",
+                                   text, mask, mask_idx)
             return
         seen = self._seen() if self.forbid_repeats else None
         if seen:
@@ -173,14 +202,9 @@ class RuleGeneration(PatternConstrainedGeneration):
             if kept is None:
                 # the only way to finish is an earlier rule again: close the
                 # block without running it, and say so
-                self.error = "repeat"
-                self.rule_text = text.strip()
-                self.state.rule_blocks.append(self)
-                self._forced = self._encode(
-                    self.close_text + self.result_open
-                    + "error: this is the same rule as an earlier one, not run again; "
-                      "try a different predicate" + self.result_close)
-                self._emit_forced(mask, mask_idx)
+                self._close_with_error(
+                    "repeat", "error: this is the same rule as an earlier one, not run "
+                    "again; try a different predicate", text, mask, mask_idx)
                 return
             allowed = kept
         mask[mask_idx, allowed] = 0

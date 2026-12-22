@@ -24,8 +24,8 @@ Syntax (the fragment below), and semantics:
   Vadalog would silently invent a marked null, i.e. an existential); a
   negated atom, a comparison and an aggregate argument may only use bound
   variables; the aggregate result must be a head variable.
-* **head**: a fresh lowercase name (not an existing predicate, not ``is_*``,
-  which is the inverse-property prefix), or a fixed head given by the task.
+* **head**: a fresh lowercase name (not an existing predicate, not a keyword),
+  or a fixed head given by the task.
   The head never occurs in the body, so a generated rule is never recursive
   and the program stays stratified.
 
@@ -44,11 +44,24 @@ Fragment (canonical spacing; ``[...]`` optional)::
 Implementation: an NFA simulated by subset construction.  A state element is
 ``(frame, env, spec)``: ``frame`` is the grammar position plus the rule
 context, ``env`` the bound variables with their types, ``spec`` the token
-being consumed.  ``step`` consumes a character, ``can_complete`` decides (with
-memoisation) whether some completion exists.
+being consumed.  ``step`` consumes a character, ``can_complete`` decides
+whether some completion exists.
+
+No dead ends.  ``next_tokens`` only offers a token if the rule can still be
+completed after it (an aggregate only if a variable of a fitting type is
+bound, a comparison only if something compatible can stand on its right).
+With no limit on the body and on the head name -- the default -- every
+non-empty state is therefore completable: an unbound head variable can always
+be bound by one more atom.  ``can_complete`` is then a constant-time check;
+the search below is only used when a finite limit is set.  The length of a
+rule is bounded by the caller instead (``RuleGeneration.max_rule_tokens``).
+
+Predicates are offered through a trie of their names (one state element for
+all of them, not one per predicate).
 """
 from __future__ import annotations
 
+import math
 from collections import deque
 
 VARS = tuple("XYZWUVPQRSTNMKABCDEFGHIJLO")
@@ -140,6 +153,24 @@ class ConstSpec:
         return "Const(%s)" % self.ctype
 
 
+class PredSpec:
+    """A predicate name followed by '(' walked on the predicate trie
+    (node None: not started)."""
+    __slots__ = ("node",)
+
+    def __init__(self, node=None):
+        self.node = node
+
+    def __eq__(self, other):
+        return type(other) is PredSpec and self.node is other.node
+
+    def __hash__(self):
+        return hash(("pred", id(self.node)))
+
+    def __repr__(self):
+        return "Pred(%s)" % (self.node["end"] if self.node else "")
+
+
 class NameSpec:
     """The fresh head name, completed by the '(' that follows it."""
     __slots__ = ("text",)
@@ -163,9 +194,9 @@ _NUM_MARK = NumSpec("0")
 # ---------------------------------------------------------------- frames
 # frame = (kind, ctx, extra)
 #   ctx   = (head, head_vars, n_lits, n_atoms, agg_done)
-#           agg_done is False, or the aggregate result variable once written
+#           agg_done: the aggregate result variables written so far (a tuple)
 #   extra = kind-specific tuple
-def _ctx(head="", head_vars=(), n_lits=0, n_atoms=0, agg_done=False):
+def _ctx(head="", head_vars=(), n_lits=0, n_atoms=0, agg_done=()):
     return (head, head_vars, n_lits, n_atoms, agg_done)
 
 
@@ -178,8 +209,9 @@ class VadalogRuleConstraint:
     """
 
     def __init__(self, schema, constants=None, head=None, head_arity=None,
-                 max_body_literals=4, max_head_arity=3, max_number_digits=4,
-                 max_name_len=32, variables=VARS, allow_negation=True,
+                 max_body_literals=math.inf, max_head_arity=math.inf,
+                 max_number_digits=math.inf, max_name_len=math.inf,
+                 variables=VARS, allow_negation=True,
                  allow_aggregates=True, leading_space=True,
                  ordered_types=(NUMBER,)):
         self.schema = {p: tuple(t) for p, t in schema.items()}
@@ -204,6 +236,16 @@ class VadalogRuleConstraint:
         self.ordered = set(ordered_types) | {NUMBER}
         self.max_arity = max([len(t) for t in self.schema.values()] + [1])
         self.reserved = set(RESERVED) | {p.lower() for p in self.schema}
+        self.pred_trie = {"next": {}, "end": None}           # predicate names
+        for p in self.schema:
+            node = self.pred_trie
+            for ch in p:
+                node = node["next"].setdefault(ch, {"next": {}, "end": None})
+            node["end"] = p
+        # no finite limit can make a state a dead end: completability is
+        # "the state is not empty" (see the module docstring)
+        self.unbounded = (max_body_literals == math.inf and max_name_len == math.inf
+                          and any(len(t) >= 1 for t in self.schema.values()))
         self._fixed_cache = {}
         # everything that decides which rules are accepted: equal signatures
         # give equal masks (used to cache masks across constraint objects)
@@ -239,9 +281,27 @@ class VadalogRuleConstraint:
             specs.extend(ConstSpec(t) for t in self.tries)
         return specs
 
+    def _rhs_options(self, var, ctype, types):
+        """What may stand right of ``var op``: another compatible variable or
+        a constant of its type.  Empty: the comparison would be a dead end."""
+        opts = [self._fx(v) for v, t in types.items() if v != var and compatible(t, ctype)]
+        return opts + self._const_specs(ctype)
+
+    def _agg_arg(self, agg, t):
+        return (agg == "count" or compatible(t, NUMBER)
+                or (agg in ("min", "max") and t in self.ordered))
+
+    @staticmethod
+    def _plain(types, agg_done):
+        """Bound variables that are not aggregate results."""
+        return {v: t for v, t in types.items() if v not in agg_done} if agg_done else types
+
+    def _aggs(self, types):
+        """Aggregates with at least one bound variable they accept."""
+        return [a for a in AGGS if any(self._agg_arg(a, t) for t in types.values())]
+
     def valid_name(self, name):
-        return (bool(name) and name[0] in NAME_FIRST and name not in self.reserved
-                and not name.startswith("is_"))
+        return bool(name) and name[0] in NAME_FIRST and name not in self.reserved
 
     # ------------------------------------------------- token options
     def next_tokens(self, frame, env):
@@ -268,24 +328,28 @@ class VadalogRuleConstraint:
             return [self._fx(" :- ")]
         if kind == "body":
             types = self._types(env)
-            opts = [self._fx(p + "(") for p in self.schema]
+            opts = [PredSpec()]
             if self.allow_negation and n_atoms >= 1:
                 opts.append(self._fx("not "))
-            for v in types:                                   # comparison
-                opts.append(self._fx(v))
-            if self.allow_aggregates and not agg_done and n_atoms >= 1:
+            for v, t in types.items():                        # comparison
+                if self._rhs_options(v, t, types):            # (something can go right)
+                    opts.append(self._fx(v))
+            if (self.allow_aggregates and n_atoms >= 1
+                    and self._aggs(self._plain(types, agg_done))):
                 for v in head_vars:                           # aggregate result
                     if v not in types:
                         opts.append(self._fx(v))
             return opts
         if kind == "negpred":
-            return [self._fx(p + "(") for p in self.schema]
+            return [PredSpec()]
         if kind == "bterm":
             pred, pos, neg = extra
             ctype = self.schema[pred][pos]
             types = self._types(env)
             opts = []
             for v in self.variables:
+                if v in agg_done:
+                    continue        # an aggregate result is not a join variable (Vadalog refuses it)
                 if v in types:
                     if compatible(types[v], ctype):
                         opts.append(self._fx(v))
@@ -309,7 +373,7 @@ class VadalogRuleConstraint:
         if kind == "gop":
             var, ctype = extra
             ops = list(EQ_OPS)
-            if var == agg_done:
+            if var in agg_done:
                 # Vadalog reads `N == x` on the aggregate result as a second
                 # assignment of N and rejects the rule; `!=`, `<`, ... work
                 ops.remove(" == ")
@@ -318,20 +382,15 @@ class VadalogRuleConstraint:
             return [self._fx(op) for op in ops]
         if kind == "grhs":
             var, ctype = extra
-            types = self._types(env)
-            opts = [self._fx(v) for v, t in types.items()
-                    if v != var and compatible(t, ctype)]
-            return opts + self._const_specs(ctype)
+            return self._rhs_options(var, ctype, self._types(env))
         if kind == "assign":
             return [self._fx(" = ")]
         if kind == "aggn":
-            return [self._fx(a + "(") for a in AGGS]
+            return [self._fx(a + "(") for a in self._aggs(self._plain(self._types(env), agg_done))]
         if kind == "aggarg":
             var, agg = extra
-            types = self._types(env)
-            return [self._fx(v) for v, t in types.items()
-                    if agg == "count" or compatible(t, NUMBER)
-                    or (agg in ("min", "max") and t in self.ordered)]
+            types = self._plain(self._types(env), agg_done)       # no aggregate of an aggregate
+            return [self._fx(v) for v, t in types.items() if self._agg_arg(agg, t)]
         if kind == "aggclose":
             return [self._fx(")")]
         if kind == "end":
@@ -343,7 +402,12 @@ class VadalogRuleConstraint:
         """Advance past the completed token ``spec``: list of (frame', env')."""
         kind, ctx, extra = frame
         head, head_vars, n_lits, n_atoms, agg_done = ctx
-        tok = spec.token if isinstance(spec, FixedSpec) else None
+        if isinstance(spec, FixedSpec):
+            tok = spec.token
+        elif isinstance(spec, PredSpec):
+            tok = spec.node["end"] + "("
+        else:
+            tok = None
 
         if kind == "lead":
             return [(("hname", ctx, ()), env)]
@@ -405,7 +469,7 @@ class VadalogRuleConstraint:
             return [(("aggclose", ctx, (var, rtype)), env)]
         if kind == "aggclose":
             var, rtype = extra
-            ctx = (head, head_vars, n_lits + 1, n_atoms, var)
+            ctx = (head, head_vars, n_lits + 1, n_atoms, agg_done + (var,))
             return [(("litsep", ctx, ()), env | {(var, rtype)})]
         raise AssertionError(kind)
 
@@ -413,6 +477,8 @@ class VadalogRuleConstraint:
     def _alive(self, frame, env):
         """Cheap necessary condition: enough body literals left to bind every
         head variable (an atom binds at most ``max_arity`` of them)."""
+        if self.max_body_literals == math.inf:
+            return True
         kind, ctx, extra = frame
         if kind in ("lead", "hname", "hterm", "hsep", "harrow", "end"):
             return True
@@ -445,6 +511,9 @@ class VadalogRuleConstraint:
             if ch == '"' and spec.ctype in self.tries:
                 return ConstSpec(spec.ctype, self.tries[spec.ctype])
             return None
+        if isinstance(spec, PredSpec):
+            node = self.pred_trie["next"].get(ch)
+            return PredSpec(node) if node is not None else None
         if isinstance(spec, NameSpec):
             return NameSpec(ch) if ch in NAME_FIRST else None
         raise AssertionError(spec)
@@ -476,6 +545,12 @@ class VadalogRuleConstraint:
                 return [(f, b, None) for f, b in self._token(frame, env, spec)]
             child = node["next"].get(ch)
             return [(frame, env, ConstSpec(spec.ctype, child))] if child is not None else []
+        if isinstance(spec, PredSpec):
+            node = spec.node
+            if ch == "(" and node["end"] is not None:
+                return [(f, b, None) for f, b in self._token(frame, env, spec)]
+            child = node["next"].get(ch)
+            return [(frame, env, PredSpec(child))] if child is not None else []
         if isinstance(spec, NumSpec):
             if ch in DIGITS:
                 if len(spec.digits) < self.max_number_digits:
@@ -534,6 +609,8 @@ class VadalogRuleConstraint:
                     elif isinstance(s, ConstSpec):
                         if s.ctype in self.tries:
                             chars.add('"')
+                    elif isinstance(s, PredSpec):
+                        chars.update(self.pred_trie["next"])
                     elif isinstance(s, NameSpec):
                         chars.update(NAME_FIRST)
             elif isinstance(spec, FixedSpec):
@@ -542,6 +619,10 @@ class VadalogRuleConstraint:
                 chars.update(spec.node["next"])
                 if spec.node["end"] is not None:
                     chars.add('"')
+            elif isinstance(spec, PredSpec):
+                chars.update(spec.node["next"])
+                if spec.node["end"] is not None:
+                    chars.add("(")
             elif isinstance(spec, NumSpec):
                 if len(spec.digits) < self.max_number_digits:
                     chars.update(DIGITS)
@@ -575,6 +656,8 @@ class VadalogRuleConstraint:
         tokens of one step); ``visiting`` breaks cycles."""
         if not subset:
             return False
+        if self.unbounded:
+            return True          # no dead ends without limits (module docstring)
         done = {} if done is None else done
         visiting = set() if visiting is None else visiting
         # An unfinished head name can always be extended into a valid fresh
@@ -643,6 +726,8 @@ class VadalogRuleConstraint:
                         toks.append("<integer>")
                     elif isinstance(s, ConstSpec):
                         toks.append('<"%s" constant>' % s.ctype)
+                    elif isinstance(s, PredSpec):
+                        toks.append("<predicate>(")
                     elif isinstance(s, NameSpec):
                         toks.append("<new relation name>")
                 out.append("%-8s bound={%s} next: %s" % (kind, bound, " | ".join(toks) or "(end)"))

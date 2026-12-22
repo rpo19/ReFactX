@@ -3,12 +3,13 @@
 The model writes free text.  Two trigger strings switch the logits processor
 into a constrained mode for one block, after which generation is free again:
 
-``<kg>``    one fact, ``<Subject> <relation> <Object> .``.  The subject comes
-            from the entity index; the relations offered for it are
-            ``kg.properties(subject)``: stored relations, relations derived
-            by the Vadalog program (never stored: *unmaterialized* facts) and
-            rules written earlier in the answer.  Objects come from
-            ``kg.get``.
+``<kg>``    one fact, ``Subject -- relation --> Object`` (or
+            ``Object -- relation <-- Subject`` to read a relation backwards).
+            The subject comes from the entity index; the relations offered
+            for it are ``kg.relations_of(subject)``: stored relations, relations
+            derived by the Vadalog program (never stored: *unmaterialized*
+            facts) and rules written earlier in the answer, each with its
+            direction.  Objects come from ``kg.objects``.
 ``<rule>``  one Vadalog rule, syntactically valid and grounded in the schema
             (see :mod:`refactx.rules.vadalog_constraint`); Vadalog evaluates
             it and the answer continues after a forced ``<result>`` block.
@@ -23,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 
 from refactx.generate import (ConstrainedLogitsProcessor, ConstrainedStateList,
-                              KnowledgeGraphGeneration)
+                              KnowledgeGraphGeneration, arrow_escape)
 from refactx.index import DictIndex
 from refactx.rules.generation import RuleGeneration
 from refactx.rules.token_mask import SortedVocab, raw_tokenizer
@@ -39,13 +40,26 @@ def fill_schema(messages, descriptions, placeholder="{SCHEMA}"):
 
 
 def build_entity_index(tokenizer, entities):
-    """The ``<kg>`` subject index: ' <name>' for every entity."""
+    """The ``<kg>`` subject index: ' name --' for every entity (the link
+    ends the name, so ``Acme`` and ``Acme SPA`` are told apart)."""
     tok = raw_tokenizer(tokenizer)
     index = DictIndex()
     index.set_tokenizer(tokenizer)
     for e in entities:
-        index.add(tok.encode(" <%s>" % e, add_special_tokens=False))
+        index.add(tok.encode(" %s --" % arrow_escape(e), add_special_tokens=False))
     return index
+
+
+def kg_callbacks(kg):
+    """``get_relations`` / ``get_objects`` for the arrow format: a relation
+    is offered as ``"r -->"`` or ``"r <--"``."""
+    def get_relations(entity):
+        return ["%s %s" % (pred, d) for pred, d in kg.relations_of(entity)]
+
+    def get_objects(entity, relation):
+        pred, d = relation.rsplit(" ", 1)
+        return kg.objects(entity, pred, d)
+    return get_relations, get_objects
 
 
 def build_full_mode_processor(tokenizer, kg, entity_index=None, kg_mode=True,
@@ -59,10 +73,13 @@ def build_full_mode_processor(tokenizer, kg, entity_index=None, kg_mode=True,
         if entity_index is None:
             entity_index = build_entity_index(tokenizer, kg.entities())
         cfg = dict(long_chains=False, eot=KG_CLOSE, avoid_duplicates=True,
-                   forbid_revisits=True, sentinel=True)
+                   forbid_revisits=True, sentinel=True, fact_format="arrow",
+                   unescape={arrow_escape(e): e for e in kg.entities()
+                             if arrow_escape(e) != e})
         cfg.update(kg_kwargs or {})
+        get_relations, get_objects = kg_callbacks(kg)
         processor.add_pattern(KG_OPEN, KnowledgeGraphGeneration, index=entity_index,
-                              get_relations=kg.properties, get_objects=kg.get, **cfg)
+                              get_relations=get_relations, get_objects=get_objects, **cfg)
     if rule_mode:
         cfg = dict(close_text=RULE_CLOSE, vocab=SortedVocab.for_tokenizer(tokenizer))
         cfg.update(rule_kwargs or {})
@@ -116,7 +133,7 @@ class Trace:
     def relation_kind(self, relation):
         """'stored', 'derived' (Vadalog program) or 'rule' (written in this answer)."""
         kg = self.kg
-        rel = relation[3:] if relation.startswith("is_") and relation[3:] in kg.schema() else relation
+        rel = relation.split(" ")[0]                    # "own -->" / "own <--"
         if rel in kg.base:
             return "stored"
         if rel in dict(kg.session_rules):
@@ -128,9 +145,9 @@ class Trace:
                  "%d tokens in %.1fs" % (self.n_tokens, self.seconds)]
         for path in self.kg_paths:
             for hop in path:
-                lines.append("  <kg>   %s --%s [%s]--> %s" % (
-                    hop.get("entity"), hop.get("relation"),
-                    self.relation_kind(hop.get("relation", "")), hop.get("object")))
+                lines.append("  <kg>   %s -- %s %s   [%s]" % (
+                    hop.get("entity"), hop.get("relation"), hop.get("object"),
+                    self.relation_kind(hop.get("relation", ""))))
         for r in self.rules:
             res = r.result
             lines.append("  <rule> %s" % r.rule_text)

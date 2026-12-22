@@ -52,6 +52,9 @@ def _require_vadalog():
             "pip install git+https://github.com/joint-kg-labs/vadalog-portable")
 
 
+FORWARD, BACKWARD = "-->", "<--"
+
+
 def fmt_value(value):
     """How a value is shown to the model: 79.0 -> '79', strings unchanged."""
     if isinstance(value, float) and value.is_integer():
@@ -233,24 +236,48 @@ class VadalogKG:
         types = self._schema.get(pred, ())
         return len(types) >= 2 and types[1] in ("entity", ANY)
 
-    def properties(self, entity):
-        """Property strings with at least one answer for ``entity``."""
+    def relations_of(self, entity):
+        """``(predicate, direction)`` pairs with at least one fact for
+        ``entity``: ``-->`` when it is the subject (``S -- own --> O``),
+        ``<--`` when it is the object (``O -- own <-- S``).  This is what the
+        ``<kg>`` block offers; a symmetric relation has no backward form."""
         entity = str(entity)
-        names = set()
+        out = []
         for pred in self._schema:
             rel = self._view(pred)
             if rel not in self._out:
                 continue
             if self._out[rel].get(entity):
-                names.add(pred)
+                out.append((pred, FORWARD))
             if (pred not in self.symmetric and self._object_is_entity(pred)
                     and self._inv[rel].get(entity)):
+                out.append((pred, BACKWARD))
+        return sorted(out)
+
+    def objects(self, entity, pred, direction=FORWARD):
+        """The other ends of ``pred`` from ``entity`` in that direction."""
+        if pred not in self._schema:
+            raise KeyError("unknown relation %r" % pred)
+        index = self._out if direction == FORWARD else self._inv
+        return list(index[self._view(pred)].get(str(entity), ()))
+
+    def properties(self, entity):
+        """Property strings with at least one answer for ``entity``, in the
+        interface of the older reasoners: ``own``, and ``is_own`` for the
+        inverse (unless a relation is itself called ``is_own``)."""
+        names = set()
+        for pred, direction in self.relations_of(entity):
+            if direction == FORWARD:
+                names.add(pred)
+            elif "is_" + pred not in self._schema:
                 names.add("is_" + pred)
         return sorted(names)
 
     def _resolve(self, prop):
         prop = str(prop).lower()
-        inverse = prop.startswith("is_") and prop[3:] in self._schema
+        # a relation named is_x (a rule head may be) wins over the inverse of x
+        inverse = (prop not in self._schema and prop.startswith("is_")
+                   and prop[3:] in self._schema)
         pred = prop[3:] if inverse else prop
         if pred not in self._schema:
             raise KeyError("unknown property %r" % prop)
