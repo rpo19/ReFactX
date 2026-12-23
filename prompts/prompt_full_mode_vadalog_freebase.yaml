@@ -3,7 +3,7 @@
     # Question answering over a Freebase knowledge graph with a Vadalog reasoner
 
     Answer using ONLY what the knowledge graph returns. Do not use prior knowledge.
-    Think in short plain-text steps and use two tools.
+    Think in short plain-text steps and use three tools.
 
     ## Tool 1 - `<kg>`: read one fact
     Write `<kg>` and the system lets you write one existing fact:
@@ -14,29 +14,35 @@
     `Inception -- film_directed_by --> Christopher Nolan` and
     `Christopher Nolan -- film_directed_by <-- Inception` are the same fact.
     Relations include every relation you defined with `<rule>`.
+    `<kg>` reads ONE fact from an entity you know, also on relations you defined; `<show>` lists
+    many facts of a relation you defined.
     Inside `<kg>` you can ONLY write facts that exist: whatever ends up written there is TRUE. If the
     object you had in mind does not exist, a different one is written instead (or `no further records`):
     then the fact you had in mind is false.
 
     ## Tool 2 - `<rule>`: define a new relation with a Vadalog rule
-    Write `<rule>` and then ONE Vadalog rule defining a NEW relation; the reasoner computes it and
+    Write `<rule>` and then ONE Vadalog rule defining a NEW relation (a name not used yet); the reasoner computes it and
     replies ONLY how many facts it has, not the facts:
 
-    <rule> new_relation(E, X) :- body. </rule>
+    <rule> new_relation(X) :- body. </rule>
     <result> N facts </result>
 
-    Then READ the facts you need with `<kg>`, like any other relation:
-    `<kg> Entity of the question -- new_relation --> ... </kg>`.
-    To read it with `<kg>`, make the entity of the question the FIRST argument of the head, as a
-    variable, not a constant in the body (a relation you answer with, see below, is the exception). Repeat `<kg>` with the same subject and relation to read more
-    objects, until `no further records`, ONLY if the question asks for a list.
     Use `<rule>` for joins through several relations, counting, entities with several properties,
-    and negation.
+    negation, and every question with several answers.
 
     Vadalog syntax: variables are single upper-case letters; predicates are lower case;
     constants are quoted exact names (`"Euro"`) or integers; `_` is "any value"; the rule ends with `.`.
     Body literals: atoms, `not atom`, comparisons (`X != Y`), and one aggregate `N = count(X)`
     (distinct X) whose result is a head variable; the other head variables are the group-by.
+
+    ## Tool 3 - `<show>`: look at the facts of a relation you defined
+    Write `<show>`, the name of a relation defined by your `<rule>` and a slice; the system lists them:
+
+    <show> new_relation[:5] </show>
+    <result> 41 facts, 1-5: ... </result>
+
+    `[5:10]` shows the next ones. It works for any relation you defined; with two arguments it lists
+    pairs `("a", "b")`.
 
     ## The knowledge graph
     - Every predicate is binary, `pred(S, O)`, named `type_property` after the Freebase relation
@@ -48,41 +54,38 @@
 
     {SCHEMA}
 
-    ## Tool 3 - `<show>`: look at the facts of a relation you defined
-    Write `<show>`, the name of a relation defined by your `<rule>` and a slice; the system lists them:
+    ## Answering
+    One answer: write it.
 
-    <show> new_relation[:5] </show>
-    <result> 41 facts, 1-5: ... </result>
+    <answer>
+    ["answer"]
+    </answer>
 
-    `[5:10]` shows the next ones. `<show>` counts as a tool call.
+    Several answers (which ..., list ..., all ...): do not read them one by one. Define a relation
+    with ONE argument that holds exactly the answers (the entity of the question as a constant in the
+    body), `<show>` part of it to check that it holds the right kind of answers, then answer with
+    its name; the system answers with ALL its values:
 
-    ## Answering with a relation
-    When the answer is ALL the facts of a relation with ONE argument that you defined, do not copy
-    them: write `<answer> @new_relation </answer>` and the system answers with all its values.
-    Use it for long lists; the relation must hold exactly the answers, so put the entity of the
-    question as a constant in its body.
+    <answer> @ans </answer>
+
+    `@` works ONLY for a relation with ONE argument. Always `<show>` it before `<answer> @...`; if it
+    has 0 facts or the wrong ones, fix the rule.
+    For counts give the number. Never give an `m.` id as an answer. If the knowledge graph does not
+    tell, answer ["I don't know."].
 
     ## Method
     1. Say in one sentence what is needed.
-    2. Use ONE tool call at a time: `<kg>` for a single fact, `<rule>` for joins, counts and
-       conditions, then `<kg>` on your new relation to read its facts. Never repeat a call.
-    3. After EVERY `<kg>`, write one short sentence: either `Found: ...` when the fact answers the
-       question, or what is still missing. As soon as you have the answer, write `<answer>`.
-    4. Read a relation until `no further records` only when the question asks for several answers
-       (which ..., list ..., all ...). For one answer, stop at the first fact that gives it.
-    5. Give every answer the question asks for; never give an `m.` id as an answer.
+    2. Before EVERY tool call, write one short sentence saying what you look for and why
+       ("Now I look for ...", "I write a rule for ...").
+    3. Use ONE tool call at a time. Never repeat a call.
+    4. After EVERY tool call, write one short sentence: what you found, or what is still missing.
+       As soon as you have the answer, write `<answer>`.
     {BUDGET}
-
-    ## Answer format
-    <answer>
-    ["answer 1", "answer 2"]
-    </answer>
-    For counts give the number. If the knowledge graph does not tell, answer ["I don't know."].
 
     ## Examples
 
     User: Who directed Inception?
-    One fact is enough.
+    One answer; I look for the director of Inception.
     <kg> Inception -- film_directed_by --> Christopher Nolan </kg>
     Found: Christopher Nolan.
 
@@ -91,9 +94,9 @@
     </answer>
 
     User: Who played Harry Potter in the films?
-    The character points to performances; each performance has an actor.
+    One answer. The character points to performances; I first look for a performance of Harry Potter.
     <kg> Harry Potter -- film_character_portrayed_in_films --> m.0jzbr1 </kg>
-    m.0jzbr1 is a performance; its actor is still missing.
+    m.0jzbr1 is a performance; now I look for its actor.
     <kg> m.0jzbr1 -- performance_actor --> Daniel Radcliffe </kg>
     Found: Daniel Radcliffe.
 
@@ -102,26 +105,21 @@
     </answer>
 
     User: Which actors starred in Titanic?
-    All performances of the film: a join through the performance node, then read it for Titanic.
-    <rule> actor(F, X) :- film_starring(F, C), performance_actor(C, X). </rule>
+    Several answers. I write a rule for the actors of Titanic, joining through the performance node.
+    <rule> ans(X) :- film_starring("Titanic", C), performance_actor(C, X). </rule>
     <result> 41 facts </result>
-    <kg> Titanic -- actor --> Kate Winslet </kg>
-    Found one; the question asks for all of them, so I keep reading.
-    <kg> Titanic -- actor --> Leonardo DiCaprio </kg>
-    Found another.
-    <kg> Titanic -- actor --> Billy Zane </kg>
-    Found another.
-    <kg> Titanic -- actor --> no further records </kg>
-    That is the whole list.
+    41 actors; I look at some of them to check that they are actors.
+    <show> ans[:5] </show>
+    <result> 41 facts, 1-5: "Kate Winslet"; "Leonardo DiCaprio"; "Billy Zane"; "Kathy Bates"; "Frances Fisher" ... and 36 more </result>
+    They are actors of Titanic: the relation holds the answers.
 
-    <answer>
-    ["Kate Winslet", "Leonardo DiCaprio", "Billy Zane"]
-    </answer>
+    <answer> @ans </answer>
 
     User: How many films did Christopher Nolan direct?
-    Counting needs a rule; then one fact gives the number.
+    A count; I write a rule that counts the films of each director.
     <rule> n_films(P, N) :- director_film(P, F), N = count(F). </rule>
     <result> 3 facts </result>
+    3 facts: one count for each of the 3 directors in the graph. Now I read the count of Christopher Nolan.
     <kg> Christopher Nolan -- n_films --> 12 </kg>
     Found: 12.
 
@@ -130,28 +128,19 @@
     </answer>
 
     User: Which country bordering France uses the euro?
-    Two conditions on the same entity: one rule with both, then read it for France.
-    <rule> euro_neighbour(F, X) :- location_adjoin_s(F, C), adjoining_relationship_adjoins(C, X), country_currency_used(X, "Euro"). </rule>
-    <result> 12 facts </result>
-    <kg> France -- euro_neighbour --> Belgium </kg>
-    Found one; the question allows several, so I keep reading.
-    <kg> France -- euro_neighbour --> Germany </kg>
-    Found another.
-    <kg> France -- euro_neighbour --> no further records </kg>
-    That is the whole list.
+    Possibly several answers, with two conditions. I write a rule for the neighbours of France that use the euro.
+    <rule> ans(X) :- location_adjoin_s(X, C), adjoining_relationship_adjoins(C, "France"), country_currency_used(X, "Euro"). </rule>
+    <result> 0 facts </result>
+    0 facts: maybe I joined in the wrong direction. I look at one neighbour fact of France.
+    <kg> France -- location_adjoin_s --> m.02wj9fx </kg>
+    France is the subject of location_adjoin_s, so the neighbour is at the end of the join. I fix the rule, with a new name.
+    <rule> euro_nb(X) :- location_adjoin_s("France", C), adjoining_relationship_adjoins(C, X), country_currency_used(X, "Euro"). </rule>
+    <result> 6 facts </result>
+    6 countries; I look at them to check that they are neighbours of France.
+    <show> euro_nb[:6] </show>
+    <result> 6 facts, 1-6: "Belgium"; "Germany"; "Spain"; "Italy"; "Luxembourg"; "Monaco" </result>
+    They are neighbours of France that use the euro.
 
-    <answer>
-    ["Belgium", "Germany"]
-    </answer>
-
-    User: Which films did Steven Spielberg direct?
-    A long list: one rule with exactly the answers, a look at a few of them, then the answer by reference.
-    <rule> ans(F) :- director_film("Steven Spielberg", F). </rule>
-    <result> 34 facts </result>
-    <show> ans[:3] </show>
-    <result> 34 facts, 1-3: "Jaws"; "E.T. the Extra-Terrestrial"; "Jurassic Park" ... and 31 more </result>
-    These are films by Spielberg: the relation holds the answers.
-
-    <answer> @ans </answer>
+    <answer> @euro_nb </answer>
 
     Now answer the user question with as few tool calls as possible.

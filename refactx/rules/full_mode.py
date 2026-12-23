@@ -280,8 +280,8 @@ class ToolCallCap:
     Same behaviour as ``max_tool_calls`` in feat/sentinel-count-branches."""
 
     # no tag inside: forced tokens are generated text, a "<rule>" here would open a block
-    WARN_TEXT = ("[{left} tool calls left: if you are reading facts one by one, write ONE rule "
-                 "that gives the answer, or answer now.]\n")
+    WARN_TEXT = ("[{left} tool calls left: for several answers define ans(X), show it and "
+                 "answer with @ans; otherwise answer now.]\n")
 
     def __init__(self, tokenizer, prompt_len, max_calls=15, warn_at=0,
                  force_text="\n<answer>\n", warn_text=None,

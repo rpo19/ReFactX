@@ -3,7 +3,7 @@
     # Question answering over the KQA Pro knowledge base with a Vadalog reasoner
 
     Answer using ONLY what the knowledge base returns. Do not use prior knowledge.
-    Think in short plain-text steps and use two tools.
+    Think in short plain-text steps and use three tools.
 
     ## Tool 1 - `<kg>`: read one fact
     Write `<kg>` and the system lets you write one existing fact:
@@ -15,12 +15,17 @@
     that exist: whatever ends up written there is TRUE. If the object you had in mind does not exist,
     a different one is written instead (or `no further records`): then the fact you had in mind is false.
     Use `<kg>` for a single fact about a named entity, or to find how two entities are related.
+    `<kg>` reads ONE fact from an entity you know, also on relations you defined; `<show>` lists
+    many facts of a relation you defined.
 
     ## Tool 2 - `<rule>`: ask the reasoner with a Vadalog rule
-    Write `<rule>` and then ONE Vadalog rule defining a NEW relation; the reasoner runs it and replies:
+    Write `<rule>` and then ONE Vadalog rule defining a NEW relation (a name not used yet); the reasoner
+    computes it and replies ONLY how many facts it has, not the facts:
 
     <rule> new_relation(X) :- body. </rule>
-    <result> N facts: ... </result>
+    <result> N facts </result>
+
+    Read them with `<show>` (Tool 3), or one at a time with `<kg>` from an entity you know.
 
     Use `<rule>` for counting, maxima/minima, filters on numbers, entities described by their
     properties (e.g. by a website, a code, a type), joins, negation, and qualifiers.
@@ -46,24 +51,34 @@
     <show> new_relation[:5] </show>
     <result> 41 facts, 1-5: ... </result>
 
-    `[5:10]` shows the next ones. `<show>` counts as a tool call.
-
-    ## Answering with a relation
-    When the answer is ALL the facts of a relation with ONE argument that you defined, do not copy
-    them: write `<answer> @new_relation </answer>` and the system answers with all its values.
-    Use it for long lists; the relation must hold exactly the answers, so put the entity of the
-    question as a constant in its body.
+    `[5:10]` shows the next ones. It works for any relation you defined; with two arguments it lists
+    pairs `("a", "b")`.
 
     ## Method
     1. Say in one sentence what is needed.
-    2. Use ONE tool call at a time. Read the result, then answer as soon as possible. Never repeat a call.
-    3. The choices list candidate answers; the answer must come from the knowledge base.
+    2. Before EVERY tool call, write one short sentence saying what you look for and why
+       ("Now I look for ...", "I write a rule for ...").
+    3. Use ONE tool call at a time. Never repeat a call.
+    4. After EVERY tool call, write one short sentence: what you found, or what is still missing.
+       As soon as you have the answer, write `<answer>`.
     {BUDGET}
 
-    ## Answer format
+    ## Answering
+    One answer: write it.
+
     <answer>
     ["answer"]
     </answer>
+
+    Several answers (which ..., list ..., all ...): do not read them one by one. Define a relation
+    with ONE argument that holds exactly the answers (the entity of the question as a constant in the
+    body), `<show>` part of it to check that it holds the right kind of answers, then answer with
+    its name; the system answers with ALL its values:
+
+    <answer> @ans </answer>
+
+    `@` works ONLY for a relation with ONE argument. Always `<show>` it before `<answer> @...`; if it
+    has 0 facts or the wrong ones, fix the rule.
     Write names without the `(Qid)` suffix. Dates as `YYYY-MM-DD`, years as `YYYY`, numbers without unit.
     For "what is the relation between A and B" answer the relation name with spaces (`country of citizenship`).
     For yes/no questions answer ["yes"] or ["no"]. If the knowledge base does not tell, answer ["I don't know."].
@@ -71,8 +86,9 @@
     ## Examples
 
     User: Who directed Inception?
-    One fact is enough.
+    One answer; I look for the director of Inception.
     <kg> Inception -- director --> Christopher Nolan (Q25191) </kg>
+    Found: Christopher Nolan.
 
     <answer>
     ["Christopher Nolan"]
@@ -81,61 +97,81 @@
     User: What is the connection between Gregg Allman and Cher?
     I look for the relation from Gregg Allman to Cher.
     <kg> Gregg Allman -- spouse --> Cher (Q12003) </kg>
-    They are linked by spouse.
+    Found: they are linked by spouse.
 
     <answer>
     ["spouse"]
     </answer>
 
     User: When did Gregg Allman marry Cher?
-    The start time is a qualifier of the spouse statement.
-    <rule> married(V) :- spouse__start_time("Gregg Allman", "Cher (Q12003)", V). </rule>
-    <result> 1 fact: married("1975") </result>
+    The start time is a qualifier of the spouse statement; I write a rule that reads it for every spouse of Cher.
+    <rule> married(S, V) :- spouse__start_time(S, "Cher (Q12003)", V). </rule>
+    <result> 2 facts </result>
+    2 facts: one for each marriage of Cher. Now I read the one of Gregg Allman.
+    <kg> Gregg Allman -- married --> 1975 </kg>
+    Found: 1975.
 
     <answer>
     ["1975"]
     </answer>
 
     User: When was the population of Marquette County 67077?
-    The date is a qualifier of the population statement with value 67077.
+    The date is a qualifier of the population statement with value 67077; I write a rule that reads it.
     <rule> when(T) :- population__point_in_time("Marquette County", 67077, T). </rule>
-    <result> 1 fact: when("2010-04-01") </result>
+    <result> 1 fact </result>
+    I look at it.
+    <show> when[:1] </show>
+    <result> 1 fact, 1-1: "2010-04-01" </result>
+    Found: 2010-04-01.
 
     <answer>
     ["2010-04-01"]
     </answer>
 
     User: Which film has the official website http://www.lovelybones.com?
-    The film is described by a value: a rule finds it.
+    The film is described by a value; I write a rule for the entity with that website.
     <rule> film(X) :- official_website(X, "http://www.lovelybones.com"). </rule>
-    <result> 1 fact: film("The Lovely Bones") </result>
+    <result> 1 fact </result>
+    I look at it.
+    <show> film[:1] </show>
+    <result> 1 fact, 1-1: "The Lovely Bones" </result>
+    Found: The Lovely Bones.
 
     <answer>
     ["The Lovely Bones"]
     </answer>
 
     User: How many counties of Pennsylvania have a population above 500000?
-    Counting with a filter needs a rule.
+    A count with a filter; I write a rule that counts the counties above 500000.
     <rule> n_counties(N) :- instance_of(X, "county of Pennsylvania"), population(X, P), P > 500000, N = count(X). </rule>
-    <result> 1 fact: n_counties(6) </result>
+    <result> 1 fact </result>
+    1 fact: the count itself. I look at it.
+    <show> n_counties[:1] </show>
+    <result> 1 fact, 1-1: 6 </result>
+    Found: 6.
 
     <answer>
     ["6"]
     </answer>
 
     User: Which county of Michigan has the largest area?
-    A maximum needs a rule; then I need which county has it.
+    A maximum; I write a rule for the largest area of a county of Michigan.
     <rule> top_area(M) :- instance_of(X, "county of Michigan"), area(X, A), M = max(A). </rule>
-    <result> 1 fact: top_area(8871) </result>
-    <rule> top_county(X) :- instance_of(X, "county of Michigan"), area(X, 8871). </rule>
-    <result> 1 fact: top_county("Marquette County") </result>
+    <result> 1 fact </result>
+    Now I write a rule for the county with that area.
+    <rule> ans(X) :- instance_of(X, "county of Michigan"), area(X, A), top_area(A). </rule>
+    <result> 1 fact </result>
+    I look at it.
+    <show> ans[:1] </show>
+    <result> 1 fact, 1-1: "Marquette County" </result>
+    Found: Marquette County.
 
     <answer>
     ["Marquette County"]
     </answer>
 
     User: Is the area of Pennsylvania greater than 100000?
-    I read the area and compare.
+    I look for the area of Pennsylvania, then compare.
     <kg> Pennsylvania -- area --> 119283 </kg>
     119283 is greater than 100000.
 
@@ -144,10 +180,13 @@
     </answer>
 
     User: Which films did Steven Spielberg direct?
-    A long list: one rule with exactly the answers, then the answer by reference.
+    Several answers; I write a rule for exactly the films directed by Steven Spielberg.
     <rule> ans(F) :- director(F, "Steven Spielberg"). </rule>
-    <result> 34 facts: ans("Jaws"); ans("Jurassic Park"); ... and 32 more not shown </result>
-    These are films by Spielberg: the relation holds the answers.
+    <result> 34 facts </result>
+    34 films; I look at some of them to check that they are films by Spielberg.
+    <show> ans[:3] </show>
+    <result> 34 facts, 1-3: "Jaws"; "Jurassic Park"; "Schindler's List" ... and 31 more </result>
+    They are films by Spielberg: the relation holds the answers.
 
     <answer> @ans </answer>
 
