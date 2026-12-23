@@ -445,6 +445,15 @@ class FullModeSession:
             procs.append(cap)
         guard = DeadEndGuard(self.tokenizer, inputs.input_ids.shape[1], self.processor)
         procs.append(guard)
+        # the guard's end-of-turn token must also stop generate(), or the forced
+        # token is repeated until max_new_tokens
+        eos = gen_kwargs.pop("eos_token_id", None) or getattr(
+            getattr(self.model, "generation_config", None), "eos_token_id", None) or []
+        eos = [eos] if isinstance(eos, int) else list(eos)
+        if guard.end_id is not None and guard.end_id not in eos:
+            eos.append(guard.end_id)
+        if eos:
+            gen_kwargs["eos_token_id"] = eos
         t0 = time.time()
         with torch.no_grad():
             out = self.model.generate(
