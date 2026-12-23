@@ -157,6 +157,7 @@ class Trace:
     capped: bool = False                            # answer forced by ToolCallCap
     warned: bool = False                            # ToolCallCap warning shown
     shows: list = field(default_factory=list)       # HeadRefGeneration objects (<show>)
+    dead_end: list = field(default_factory=list)    # DeadEndGuard events (no allowed token)
 
     @property
     def segments(self):
@@ -263,6 +264,38 @@ class PresencePenalty:
         seen = torch.zeros_like(scores, dtype=torch.bool)
         seen.scatter_(1, gen, True)
         return scores - self.penalty * seen.to(scores.dtype)
+
+
+class DeadEndGuard:
+    """Last logits processor: a row with no allowed token (every score -inf)
+    would make sampling fail with a CUDA assert and kill the run.  End that
+    answer with the end-of-turn token instead, and keep what led there."""
+
+    def __init__(self, tokenizer, prompt_len, processor=None, tail=40):
+        tok = raw_tokenizer(tokenizer)
+        end = tok.convert_tokens_to_ids("<|im_end|>")
+        self.end_id = end if isinstance(end, int) and end != tok.unk_token_id else tok.eos_token_id
+        self.tok, self.prompt_len, self.processor, self.tail = tok, prompt_len, processor, tail
+        self.events = []
+
+    def __call__(self, input_ids, scores):
+        import torch
+        dead = (~torch.isfinite(scores) | (scores == -float("inf"))).all(dim=-1)
+        for b in dead.nonzero().flatten().tolist():
+            gen = input_ids[b, self.prompt_len:]
+            active = None
+            try:
+                g = self.processor.states[b, 0].active_generation
+                active = None if g is None else dict(
+                    cls=type(g).__name__, text=getattr(g, "text", None),
+                    error=getattr(g, "error", None))
+            except Exception:
+                pass
+            self.events.append(dict(step=int(gen.shape[0]), active=active,
+                                    tail=self.tok.decode(gen[-self.tail:])))
+            scores[b, :] = -float("inf")
+            scores[b, self.end_id] = 0.0
+        return scores
 
 
 class ToolCallCap:
@@ -387,6 +420,8 @@ class FullModeSession:
             cap = ToolCallCap(self.tokenizer, inputs.input_ids.shape[1], max_calls=max_calls,
                               warn_at=warn_at)
             procs.append(cap)
+        guard = DeadEndGuard(self.tokenizer, inputs.input_ids.shape[1], self.processor)
+        procs.append(guard)
         t0 = time.time()
         with torch.no_grad():
             out = self.model.generate(
@@ -411,4 +446,5 @@ class FullModeSession:
                       shows=shows)
         if cap is not None:
             trace.capped, trace.warned = bool(cap.fired.get(0)), bool(cap.warned.get(0))
+        trace.dead_end = guard.events
         return trace

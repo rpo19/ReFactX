@@ -586,3 +586,17 @@ def test_show_counts_in_the_budget(kg):
     _, forced = _drive(proc, tok, ["<rule>", RULE, FORCED, "<show>", " big[:1]", FORCED],
                        extra=[cap])
     assert forced[1].endswith("</result>\n\n<answer>\n") and cap.fired[0] and cap.calls[0] == 2
+
+
+def test_dead_end_guard_ends_the_answer_instead_of_crashing():
+    import torch
+    from refactx.rules.full_mode import DeadEndGuard
+    tok = _tokenizer()
+    ids = torch.tensor([tok.encode("Q? <kg> a", add_special_tokens=False)])
+    guard = DeadEndGuard(tok, 2)
+    scores = torch.full((1, len(tok)), -float("inf"))
+    out = guard(ids, scores)
+    assert torch.isfinite(out).sum() == 1 and out[0, guard.end_id] == 0
+    assert guard.events and guard.events[0]["tail"].endswith("a")
+    ok = torch.zeros(1, len(tok))
+    assert torch.equal(guard(ids, ok.clone()), ok) and len(guard.events) == 1
