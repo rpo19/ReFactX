@@ -373,7 +373,7 @@ def test_a_relation_named_is_x_wins_over_the_inverse(kg):
     kg.reset_rules()
 
 
-def _walk_kg(kg, text):
+def _walk_kg(kg, text, **kw):
     """Feed ``text`` token by token to a <kg> block; every token must be allowed."""
     torch = pytest.importorskip("torch")
     from refactx.generate import KnowledgeGraphGeneration, PatternConstrainedState
@@ -384,7 +384,7 @@ def _walk_kg(kg, text):
     get_relations, get_objects = kg_callbacks(kg)
     gen = KnowledgeGraphGeneration(state, tok, 0, build_entity_index(tok, kg.entities()),
                                    get_relations, get_objects, eot=KG_CLOSE, sentinel=True,
-                                   fact_format="arrow")
+                                   fact_format="arrow", **kw)
     seq = tok.encode(text)
     for i in range(len(seq)):
         mask = torch.full((1, len(tok)), -math.inf)
@@ -619,3 +619,39 @@ def test_turn_ends_after_the_answer_and_forced_tokens_survive_the_block():
     assert out[0, cap.block_ids[0]] == 0
     out = cap(torch.tensor([ids + [5]]), torch.zeros(1, len(tok)))
     assert all(out[0, i] == -float("inf") for i in cap.block_ids)
+
+
+def test_kg_abbreviations():
+    import torch
+    from refactx.rules.vadalog_kg import VadalogKG
+    base = {"own": [("a", "b", 60.0), ("a", "c", 25.0), ("a", "d", 5.0), ("e", "c", 1.0)],
+            "role": [("a", "p", "ceo")]}
+    kg = VadalogKG("control(X, Y) :- own(X, Y, P), P > 20.", base, SCHEMA, ["control"],
+                   ["a", "b", "c", "d", "e", "p"], constants={"role": ["ceo"]}, verbose=False)
+    tok = _tokenizer()
+
+    def facts(walk):
+        gen, seq = walk
+        if not gen.done:                                                # the step after </kg>
+            gen.constrain(seq, torch.full((1, len(tok)), -math.inf), 0)
+        assert gen.done
+        return [(p[0]["entity"], p[0]["relation"], p[0]["object"]) for p in gen.generated_path_metadata]
+
+    # " ," : the same subject and relation, until "no further records"
+    assert facts(_walk_kg(kg, " a -- own --> b , d , c , no further records </kg>\n", abbrev=True)) == [("a", "own -->", "b"), ("a", "own -->", "d"), ("a", "own -->", "c")]
+    # " ;" : the same subject, a new relation
+    # stop before the end of the list
+    assert facts(_walk_kg(kg, " a -- own --> d </kg>\n", abbrev=True)) == [("a", "own -->", "d")]
+    # " ;" only with abbrev_semicolon
+    with pytest.raises(AssertionError):
+        _walk_kg(kg, " c -- own <-- a , e ;", abbrev=True)
+    assert facts(_walk_kg(kg, " c -- own <-- a , e ; control <-- a </kg>\n", abbrev=True,
+                          abbrev_semicolon=True)) == [("c", "own <--", "a"), ("c", "own <--", "e"), ("c", "control <--", "a")]
+    # no object twice, nothing that does not exist; a single fact closes as before
+    for bad in (" a -- own --> b , b", " a -- own --> b , e"):
+        with pytest.raises(AssertionError):
+            _walk_kg(kg, bad, abbrev=True)
+    _walk_kg(kg, " e -- own --> c </kg>\n", abbrev=True)
+    # at most max_block_facts facts: the second object must close the block
+    with pytest.raises(AssertionError):
+        _walk_kg(kg, " a -- own --> b , d ,", abbrev=True, max_block_facts=2)

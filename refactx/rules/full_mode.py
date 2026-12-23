@@ -406,12 +406,14 @@ class FullModeSession:
     """Model + tokenizer + KG + prompt: ``session.ask(question)`` -> Trace."""
 
     def __init__(self, model, tokenizer, kg, prompt_messages, entity_index=None,
-                 kg_mode=True, rule_mode=True, rule_kwargs=None, kg_kwargs=None):
+                 kg_mode=True, rule_mode=True, rule_kwargs=None, kg_kwargs=None,
+                 show_mode=True, answer_ref=True):
         self.model, self.tokenizer, self.kg = model, tokenizer, kg
         self.prompt_messages = prompt_messages
         self.processor = build_full_mode_processor(
             tokenizer, kg, entity_index=entity_index, kg_mode=kg_mode,
-            rule_mode=rule_mode, rule_kwargs=rule_kwargs, kg_kwargs=kg_kwargs)
+            rule_mode=rule_mode, rule_kwargs=rule_kwargs, kg_kwargs=kg_kwargs,
+            show_mode=show_mode, answer_ref=answer_ref)
 
     def prompt(self, question, thinking=False):
         messages = list(self.prompt_messages) + [{"role": "user", "content": question}]
@@ -420,7 +422,7 @@ class FullModeSession:
 
     def ask(self, question, max_new_tokens=768, do_sample=False, thinking=False,
             keep_rules=False, streamer=None, constrained=True, presence_penalty=0.0,
-            max_calls=0, warn_at=0, **gen_kwargs):
+            max_calls=0, warn_at=0, warn_text=None, **gen_kwargs):
         """``max_calls`` > 0: a hard budget on ``<kg>`` + ``<rule>`` calls, with an
         optional warning ``warn_at`` calls before the end (see :class:`ToolCallCap`);
         ``Trace.capped`` / ``warned`` / ``n_calls`` record it."""
@@ -439,7 +441,7 @@ class FullModeSession:
         cap = None
         if max_calls:
             cap = ToolCallCap(self.tokenizer, inputs.input_ids.shape[1], max_calls=max_calls,
-                              warn_at=warn_at)
+                              warn_at=warn_at, warn_text=warn_text)
             procs.append(cap)
         guard = DeadEndGuard(self.tokenizer, inputs.input_ids.shape[1], self.processor)
         procs.append(guard)

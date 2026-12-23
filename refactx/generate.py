@@ -340,6 +340,15 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
     relation is dead is dropped from the entity prefix.  This keeps the model
     from looping on ``<S> <R> <no further records>``.
 
+    With ``abbrev`` (arrow format only) one block may hold several facts, with
+    the RDF (Turtle) abbreviations of the tick format of the sentinel branch:
+    ``S -- r --> O1 , O2 , O3 , no further records``.  After an object, `` ,``
+    goes on with the same subject and relation (and, with ``abbrev_semicolon``,
+    `` ;`` with the same subject and a new relation); the block can also end
+    after any object.  When nothing new is left the system writes
+    ``no further records``, so the model knows it has read them all.  At most ``max_block_facts`` facts per block.  Facts
+    already written in this answer are filtered by name (``kg_memory['seen']``).
+
     Metadata is retained on ``generated_path_metadata`` and is deliberately not
     given a prescribed schema; ``metadata_filter`` is the optional place to
     enforce a schema-specific policy.
@@ -355,11 +364,17 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
                  metadata_filter=None, eot='\\n', avoid_duplicates=True,
                  forbid_revisits=True, sentinel=False,
                  sentinel_text='no further records>', fact_format='angle',
-                 unescape=None):
+                 unescape=None, abbrev=False, max_block_facts=10, abbrev_semicolon=False):
         super().__init__(state, tokenizer, start_idx)
         if fact_format not in ('angle', 'arrow'):
             raise ValueError('fact_format must be angle or arrow')
         self.arrow = fact_format == 'arrow'
+        if abbrev and not self.arrow:
+            raise NotImplementedError('abbrev needs the arrow format')
+        self.abbrev = abbrev
+        self.max_block_facts = max_block_facts
+        self.separators = (' ,', ' ;') if abbrev_semicolon else (' ,',)
+        self._block_facts = 0
         if self.arrow and long_chains:
             raise NotImplementedError('long_chains with the arrow format')
         if self.arrow and sentinel_text == 'no further records>':
@@ -507,6 +522,8 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
             mem['dead_prefix_counts'] = Counter()
             mem['dead_relations'] = set()
             mem['sentinel_prefixes'] = set()
+        if 'seen' not in mem:
+            mem['seen'] = {}          # (subject, relation) -> objects written
         return mem
 
     def _mark_relation_dead(self, subject, relation):
@@ -580,19 +597,33 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
         # serialization while keeping each phase independently indexed.
         return '<' + name + '>' if kind == self.ENTITY else ' <' + name + '>'
 
+    def _result_items_names(self, result):
+        return list(result) if isinstance(result, dict) else [n for n, _ in self._result_items(result)]
+
     def _make_index(self, result, kind, subject=None, relation=None):
         dynamic = DictIndex()
         self.phase_names = {}
+        items = []
         for raw_name, metadata in self._result_items(result):
             name = self._name(raw_name)
             metadata = self._metadata_for(kind, name, metadata)
             if not self._accept(kind, name, metadata, subject, relation):
                 continue
+            items.append((name, metadata))
+        listing = (self.abbrev and kind == self.OBJECT
+                   and self._block_facts + 1 < self.max_block_facts)
+        for name, metadata in items:
             ids = tuple(self._encode(self._render(kind, name)))
             if not ids:
                 continue
             dynamic.add(list(ids))
             self.phase_names[ids] = (name, metadata)
+            if listing:
+                # the same object followed by " ," / " ;": another fact follows
+                for sep in self.separators:
+                    more = tuple(self._encode(' ' + arrow_escape(name) + sep))
+                    dynamic.add(list(more))
+                    self.phase_names[more] = (name, dict(metadata or {}, _sep=sep.strip()))
         return dynamic
 
     def _begin_relations(self, entity, sequence):
@@ -600,6 +631,12 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
         if self.track_dead:
             dead = self._memory()['dead_relations']
             result = [relation for relation in result if (entity, relation) not in dead]
+        if self.abbrev:
+            # a relation whose every object was written has nothing new to offer
+            seen = self._memory()['seen']
+            result = [r for r in result if not (entity, r) in seen
+                      or not {self._name(o) for o in self._result_items_names(
+                          self.get_objects(entity, r))} <= seen[(entity, r)]]
         dynamic = self._make_index(result, self.RELATION, subject=entity)
         has_relations = len(dynamic) > 0
         # At a hop boundary (at least one triple already emitted) allow the
@@ -628,6 +665,15 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
             self._maybe_mark_entity_dead(subject)
         if self.forbid_revisits:
             items = self._filter_objects(items, subject, relation)
+        if self.abbrev:
+            seen = self._memory()['seen'].get((subject, relation), set())
+            if isinstance(items, dict):
+                items = {k: v for k, v in items.items() if self._name(k) not in seen}
+            else:
+                items = [k for k in items if self._name(k) not in seen]
+            if not items and self.track_dead:
+                self._mark_relation_dead(subject, relation)
+                self._maybe_mark_entity_dead(subject)
         self.phase_index = self._make_index(items, self.OBJECT, subject, relation)
         self.phase = self.OBJECT
         self.phase_start = len(sequence)
@@ -669,7 +715,8 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
         ``relation`` when the model decides to stop.
         """
         path = self.path
-        if path and 'relation' not in path[-1]:
+        if path and ('relation' not in path[-1]
+                     or (self.abbrev and 'object' not in path[-1])):
             path = path[:-1]
         if path:
             self.generated_path_metadata.append(deepcopy(path))
@@ -715,8 +762,25 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
             self.path[-1]['relation'] = name
             self.path[-1]['relation_metadata'] = metadata
             return self._begin_objects(self.path[-1]['entity'], name, sequence)
+        sep = (metadata or {}).get('_sep')
+        if sep:
+            metadata = {k: v for k, v in metadata.items() if k != '_sep'}
         self.path[-1]['object'] = name
         self.path[-1]['object_metadata'] = metadata
+        if self.abbrev:
+            subject, relation = self.path[-1]['entity'], self.path[-1]['relation']
+            self._memory()['seen'].setdefault((subject, relation), set()).add(name)
+            self._block_facts += 1
+            if sep:
+                # one fact is done; " ," / " ;" goes on with the next one
+                prev = self.path[-1]
+                self._record_path()
+                self.path = [{'entity': subject, 'metadata': prev.get('metadata')}]
+                if sep == ',':
+                    self.path[-1].update(relation=relation,
+                                         relation_metadata=prev.get('relation_metadata'))
+                    return self._begin_objects(subject, relation, sequence)
+                return self._begin_relations(subject, sequence)
         self._hops += 1
         if self.long_chains and self._begin_relations(name, sequence):
             # The object is also the next subject; do not emit it twice.
@@ -765,7 +829,8 @@ class KnowledgeGraphGeneration(PatternConstrainedGeneration):
             # Only object selection may be pruned for duplicates: re-using a
             # subject or relation for a different triple is legitimate, and
             # pruning at those levels would forbid the shared first token.
-            if possible and self.avoid_duplicates and self.phase == self.OBJECT:
+            if possible and self.avoid_duplicates and self.phase == self.OBJECT \
+                    and not self.abbrev:        # abbreviated blocks filter written facts by name
                 possible = self._prune_visited(possible, sequence)
             if possible:
                 tokens = [token for token in possible if 0 <= token < mask.shape[-1]]
