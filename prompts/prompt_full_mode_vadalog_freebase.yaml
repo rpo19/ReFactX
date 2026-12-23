@@ -64,7 +64,8 @@
     Several answers (which ..., list ..., all ...): do not read them one by one. Define a relation
     with ONE argument that holds exactly the answers (the entity of the question as a constant in the
     body), `<show>` part of it to check that it holds the right kind of answers, then answer with
-    its name; the system answers with ALL its values:
+    its name, whatever it is (`ans`, `euro_nb`, ...); the system answers with ALL its values and the
+    answer ends there:
 
     <answer> @ans </answer>
 

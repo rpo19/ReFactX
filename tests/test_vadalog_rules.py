@@ -600,3 +600,22 @@ def test_dead_end_guard_ends_the_answer_instead_of_crashing():
     assert guard.events and guard.events[0]["tail"].endswith("a")
     ok = torch.zeros(1, len(tok))
     assert torch.equal(guard(ids, ok.clone()), ok) and len(guard.events) == 1
+
+
+def test_turn_ends_after_the_answer_and_forced_tokens_survive_the_block():
+    import torch
+    from refactx.rules.full_mode import DeadEndGuard, ToolCallCap
+    tok = _tokenizer()
+    ids = tok.encode('Q? <answer>\n["x"]\n</answer>', add_special_tokens=False)
+    guard = DeadEndGuard(tok, 2)
+    out = guard(torch.tensor([ids]), torch.zeros(1, len(tok)))
+    assert torch.isfinite(out).sum() == 1 and out[0, guard.end_id] == 0 and not guard.events
+    # after <answer> the cap blocks "<", but not a "<" that a constraint forces
+    cap = ToolCallCap(tok, 2, max_calls=5)
+    ids = tok.encode("Q? <answer> x", add_special_tokens=False)
+    forced = torch.full((1, len(tok)), -float("inf"))
+    forced[0, cap.block_ids[0]] = 0
+    out = cap(torch.tensor([ids]), forced.clone())
+    assert out[0, cap.block_ids[0]] == 0
+    out = cap(torch.tensor([ids + [5]]), torch.zeros(1, len(tok)))
+    assert all(out[0, i] == -float("inf") for i in cap.block_ids)

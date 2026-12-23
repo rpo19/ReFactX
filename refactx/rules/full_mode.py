@@ -267,9 +267,13 @@ class PresencePenalty:
 
 
 class DeadEndGuard:
-    """Last logits processor: a row with no allowed token (every score -inf)
-    would make sampling fail with a CUDA assert and kill the run.  End that
-    answer with the end-of-turn token instead, and keep what led there."""
+    """Last logits processor.  (1) The turn ends right after ``</answer>``
+    (otherwise the model may go on, open new tools, and contradict itself).
+    (2) A row with no allowed token (every score -inf) would make sampling
+    fail with a CUDA assert and kill the run: end that answer with the
+    end-of-turn token instead, and keep what led there."""
+
+    ANSWER_END = "</answer>"
 
     def __init__(self, tokenizer, prompt_len, processor=None, tail=40):
         tok = raw_tokenizer(tokenizer)
@@ -277,9 +281,17 @@ class DeadEndGuard:
         self.end_id = end if isinstance(end, int) and end != tok.unk_token_id else tok.eos_token_id
         self.tok, self.prompt_len, self.processor, self.tail = tok, prompt_len, processor, tail
         self.events = []
+        self.ended = {}
 
     def __call__(self, input_ids, scores):
         import torch
+        for b in range(input_ids.shape[0]):
+            gen = input_ids[b, self.prompt_len:]
+            if gen.shape[0] and self.tok.decode(gen[-6:]).rstrip().endswith(self.ANSWER_END):
+                self.ended[b] = True
+            if self.ended.get(b):
+                scores[b, :] = -float("inf")
+                scores[b, self.end_id] = 0.0
         dead = (~torch.isfinite(scores) | (scores == -float("inf"))).all(dim=-1)
         for b in dead.nonzero().flatten().tolist():
             gen = input_ids[b, self.prompt_len:]
@@ -344,13 +356,22 @@ class ToolCallCap:
 
     TAIL = 16          # tokens decoded per step: enough for "<answer>" and the closes
 
+    def _block(self, scores, b):
+        """No new tool after the answer, unless a constrained generation forces
+        "<" (e.g. the tail of a rule): an empty row cannot be sampled."""
+        import torch
+        keep = scores[b, self.block_ids].clone()
+        scores[b, self.block_ids] = -float("inf")
+        if not torch.isfinite(scores[b]).any():
+            scores[b, self.block_ids] = keep
+
     def __call__(self, input_ids, scores):
         for b in range(input_ids.shape[0]):
             if self.queue.get(b):
                 self._step(scores, b)
                 continue
             if self.answered.get(b):
-                scores[b, self.block_ids] = -float("inf")
+                self._block(scores, b)
                 continue
             gen = input_ids[b, self.prompt_len:]
             n = gen.shape[0]
@@ -362,7 +383,7 @@ class ToolCallCap:
             tail = self.tok.decode(gen[-self.TAIL:], skip_special_tokens=True)
             if "<answer>" in tail:
                 self.answered[b] = True
-                scores[b, self.block_ids] = -float("inf")
+                self._block(scores, b)
                 continue
             if not tail.endswith(self.closes):
                 continue
