@@ -655,3 +655,38 @@ def test_kg_abbreviations():
     # at most max_block_facts facts: the second object must close the block
     with pytest.raises(AssertionError):
         _walk_kg(kg, " a -- own --> b , d ,", abbrev=True, max_block_facts=2)
+
+
+# ------------------------------------------------- position-aware constants
+def test_position_constants_block_constants_that_never_occur_there():
+    pos = {("control", 0): ["Acme"], ("control", 1): ["Beta SPA"], ("own", 0): []}
+    c = VadalogRuleConstraint(SCHEMA, CONSTS, position_constants=pos)
+    assert c.accepts('q(X) :- control("Acme", X).')
+    assert c.accepts('q(X) :- control(X, "Beta SPA").')
+    assert not c.accepts('q(X) :- control(X, "Acme").')            # wrong direction
+    assert not c.accepts('q(X) :- control("Beta SPA", X).')
+    assert not c.accepts('q(Y) :- own("Acme", Y, P).')             # no constants at all
+    assert c.accepts('q(X) :- own(X, "Acme", P).')                 # no entry: type trie
+    assert c.accepts('q(X) :- own(X, Y, P), not control(X, "Acme").')   # negation: type trie
+    assert c.accepts('q(X) :- control(X, Y), Y != "Acme".')        # comparison: type trie
+    assert c.accepts('ceo_of(X, Y) :- role(X, Y, "ceo").')
+    plain = VadalogRuleConstraint(SCHEMA, CONSTS)
+    assert plain.accepts('q(X) :- control(X, "Acme").')
+    assert plain.signature != c.signature
+
+
+def test_kg_position_tries_follow_the_data_and_registered_rules(kg):
+    kg.constraint_kwargs["position_constants"] = True
+    c = kg.rule_constraint()
+    assert c.accepts('q(Y) :- control("a", Y).')
+    assert not c.accepts('q(Y) :- control("c", Y).')               # c is never a controller
+    assert c.accepts('q(X) :- control(X, "c").')
+    assert not c.accepts('q(X) :- own(X, "a", P).')                # nobody owns a
+    assert kg.add_rule('owned(Y) :- own(X, Y, P).').ok
+    c = kg.rule_constraint()
+    assert c.accepts('q(Y) :- owned("b"), own("b", Y, P).')
+    assert not c.accepts('q(Y) :- owned("a"), own("a", Y, P).')
+    kg.reset_rules()
+    assert ("owned", 0) not in kg.position_tries()
+    del kg.constraint_kwargs["position_constants"]
+    assert kg.rule_constraint().accepts('q(X) :- own(X, "a", P).')

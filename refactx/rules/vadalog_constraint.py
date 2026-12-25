@@ -213,7 +213,7 @@ class VadalogRuleConstraint:
                  max_number_digits=math.inf, max_name_len=math.inf,
                  variables=VARS, allow_negation=True,
                  allow_aggregates=True, leading_space=True,
-                 ordered_types=(NUMBER,)):
+                 ordered_types=(NUMBER,), position_constants=None):
         self.schema = {p: tuple(t) for p, t in schema.items()}
         self.tries = {}
         for ctype, values in (constants or {}).items():
@@ -223,6 +223,20 @@ class VadalogRuleConstraint:
                 self.tries[ctype] = build_trie(values)
         # an empty trie would make the can_complete shortcut unsound
         self.tries = {t: n for t, n in self.tries.items() if n["next"]}
+        # position check: {(pred, pos): values or trie}.  A quoted constant in
+        # a positive atom must occur at that position of that predicate (an
+        # atom with a constant that never occurs there is empty, and so is the
+        # rule).  Positions without an entry keep the type's trie; an entry
+        # with no values accepts variables only.  Negated atoms and
+        # comparisons keep the type's trie (absence checks stay possible).
+        self.positions = None
+        if position_constants is not None:
+            self.positions = {}
+            for key, values in position_constants.items():
+                trie = values if isinstance(values, dict) and "next" in values else build_trie(values)
+                self.positions[key] = trie
+                if trie["next"]:
+                    self.tries[("pos",) + tuple(key)] = trie
         self.head = head
         self.head_arity = head_arity
         self.max_body_literals = max_body_literals
@@ -251,10 +265,12 @@ class VadalogRuleConstraint:
         # give equal masks (used to cache masks across constraint objects)
         self.signature = (
             tuple(sorted(self.schema.items())),
-            tuple(sorted((t, id(n)) for t, n in self.tries.items())),
+            tuple(sorted((t, id(n)) for t, n in self.tries.items() if isinstance(t, str))),
             head, head_arity, max_body_literals, self.max_head_arity, max_number_digits,
             max_name_len, self.variables, allow_negation, allow_aggregates, leading_space,
-            tuple(sorted(self.ordered)))
+            tuple(sorted(self.ordered)),
+            None if self.positions is None
+            else tuple(sorted((k, id(n)) for k, n in self.positions.items())))
         start = [((("hname", _ctx(), ())), frozenset(), None)]
         if leading_space:
             start.append((("lead", _ctx(), ()), frozenset(), None))
@@ -278,8 +294,15 @@ class VadalogRuleConstraint:
         if ctype in self.tries:
             specs.append(ConstSpec(ctype))
         elif ctype == ANY:
-            specs.extend(ConstSpec(t) for t in self.tries)
+            specs.extend(ConstSpec(t) for t in self.tries if isinstance(t, str))
         return specs
+
+    def _atom_const_specs(self, pred, pos, ctype, neg):
+        if neg or self.positions is None or (pred, pos) not in self.positions:
+            return self._const_specs(ctype)
+        specs = [s for s in self._const_specs(ctype) if not isinstance(s, ConstSpec)]
+        key = ("pos", pred, pos)
+        return specs + ([ConstSpec(key)] if key in self.tries else [])
 
     def _rhs_options(self, var, ctype, types):
         """What may stand right of ``var op``: another compatible variable or
@@ -356,7 +379,7 @@ class VadalogRuleConstraint:
                 elif not neg:
                     opts.append(self._fx(v))
             opts.append(self._fx("_"))
-            opts.extend(self._const_specs(ctype))
+            opts.extend(self._atom_const_specs(pred, pos, ctype, neg))
             return opts
         if kind == "bsep":
             pred, pos, neg = extra
@@ -725,7 +748,8 @@ class VadalogRuleConstraint:
                     elif isinstance(s, NumSpec):
                         toks.append("<integer>")
                     elif isinstance(s, ConstSpec):
-                        toks.append('<"%s" constant>' % s.ctype)
+                        toks.append('<"%s" constant>' % (s.ctype if isinstance(s.ctype, str)
+                                                         else "%s/%d" % s.ctype[1:]))
                     elif isinstance(s, PredSpec):
                         toks.append("<predicate>(")
                     elif isinstance(s, NameSpec):

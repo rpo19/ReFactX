@@ -149,6 +149,7 @@ class VadalogKG:
         self.session_rules = []           # [(head, rule text)]
         self._lock = RLock()
         self._tries = None
+        self._pos_tries = {}              # (pred, pos) -> trie, see position_tries()
         t0 = time.perf_counter()
         self.relations = self._load_cache(cache)
         self.from_cache = self.relations is not None
@@ -228,9 +229,36 @@ class VadalogKG:
                 self._tries[t] = build_trie(values)
         return self._tries
 
+    def position_tries(self):
+        """{(pred, pos): trie of the quoted constants that occur at that
+        position} for every predicate (stored, derived and registered by a
+        rule) and every position whose type has quoted constants.  Built once
+        per predicate; a re-registered head is rebuilt."""
+        domains = {"entity": set(self._entities)}
+        domains.update({t: set(v) for t, v in self.constants.items()})
+        out = {}
+        for pred, types in self._schema.items():
+            rows = self.relations.get(self._view(pred))
+            if rows is None:
+                continue
+            for pos, t in enumerate(types):
+                key = (pred, pos)
+                if key not in self._pos_tries:
+                    dom = set().union(*domains.values()) if t == ANY else domains.get(t)
+                    if dom is None:
+                        continue
+                    vals = {r[pos] for r in rows if len(r) > pos and isinstance(r[pos], str)}
+                    self._pos_tries[key] = build_trie(sorted(vals & dom))
+                out[key] = self._pos_tries[key]
+        return out
+
     def rule_constraint(self, **kw):
-        return VadalogRuleConstraint(self.schema(), self.constant_tries(),
-                                     **dict(self.constraint_kwargs, **kw))
+        kw = dict(self.constraint_kwargs, **kw)
+        if kw.get("position_constants") is True:
+            kw["position_constants"] = self.position_tries()
+        elif not kw.get("position_constants"):
+            kw.pop("position_constants", None)
+        return VadalogRuleConstraint(self.schema(), self.constant_tries(), **kw)
 
     # ------------------------------------------------------------ level 2 / 3
     def _view(self, pred):
@@ -414,6 +442,8 @@ class VadalogKG:
             self._schema[res.head] = res.types
             self.relations[res.head] = res.rows
             self._index(res.head)
+            for key in [k for k in self._pos_tries if k[0] == res.head]:
+                del self._pos_tries[key]
             res.registered = True
 
     def reset_rules(self):
@@ -423,6 +453,8 @@ class VadalogKG:
                 self._schema.pop(head, None)
                 self.relations.pop(head, None)
                 self._out.pop(head, None)
+                for key in [k for k in self._pos_tries if k[0] == head]:
+                    del self._pos_tries[key]
                 self._inv.pop(head, None)
             self.session_rules = []
 
