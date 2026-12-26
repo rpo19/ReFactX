@@ -422,7 +422,7 @@ class FullModeSession:
 
     def ask(self, question, max_new_tokens=768, do_sample=False, thinking=False,
             keep_rules=False, streamer=None, constrained=True, presence_penalty=0.0,
-            max_calls=0, warn_at=0, warn_text=None, **gen_kwargs):
+            max_calls=0, warn_at=0, warn_text=None, prefix="", **gen_kwargs):
         """``max_calls`` > 0: a hard budget on ``<kg>`` + ``<rule>`` calls, with an
         optional warning ``warn_at`` calls before the end (see :class:`ToolCallCap`);
         ``Trace.capped`` / ``warned`` / ``n_calls`` record it."""
@@ -431,7 +431,10 @@ class FullModeSession:
             self.kg.reset_rules()
         self.processor.reset_states()
         tok = raw_tokenizer(self.tokenizer)
-        inputs = tok(self.prompt(question, thinking), return_tensors="pt").to(self.model.device)
+        # ``prefix``: text already generated for this turn (e.g. a closed
+        # <think> block), part of the prompt: no pattern fires inside it
+        inputs = tok(self.prompt(question, thinking) + prefix,
+                     return_tensors="pt").to(self.model.device)
         if do_sample:
             gen_kwargs = dict(dict(temperature=0.7, top_p=0.8, top_k=20), **gen_kwargs)
         procs = [self.processor] if constrained else []
