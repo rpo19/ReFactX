@@ -690,3 +690,18 @@ def test_kg_position_tries_follow_the_data_and_registered_rules(kg):
     assert ("owned", 0) not in kg.position_tries()
     del kg.constraint_kwargs["position_constants"]
     assert kg.rule_constraint().accepts('q(X) :- own(X, "a", P).')
+
+
+def test_position_feedback_explains_an_empty_rule(kg):
+    kg.constraint_kwargs["position_feedback"] = True
+    res = kg.evaluate('q(Y) :- control("c", Y).')
+    assert res.ok and not res.rows
+    assert res.summary(0) == '0 facts: "c" never occurs as argument 1 of control (it occurs as argument 2)'
+    res = kg.evaluate('q(X) :- control(X, "p").')
+    assert res.summary(0) == '0 facts: "p" never occurs as argument 2 of control (it does not occur in control)'
+    res = kg.evaluate('q(Y) :- control("a", Y), control(Y, "c"), Y != "c", Y != "b".')
+    assert res.summary(0) == "0 facts"                              # an empty join: no hint
+    assert kg.evaluate('q(X) :- control(X, Y), not control(Y, "a").').summary(0) == "1 fact"
+    assert kg.rule_constraint().accepts('q(Y) :- control("c", Y).')   # nothing is blocked
+    del kg.constraint_kwargs["position_feedback"]
+    assert kg.evaluate('q(Y) :- control("c", Y).').summary(0) == "0 facts"

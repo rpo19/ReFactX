@@ -96,6 +96,7 @@ class RuleResult:
     error: str | None = None
     registered: bool = False
     seconds: float = 0.0
+    hint: str | None = None       # why the rule is empty (position feedback), see VadalogKG.empty_hint
 
     def summary(self, k=5):
         """``k`` facts listed; ``k=0`` is count-only, for every head: the facts
@@ -103,6 +104,8 @@ class RuleResult:
         if not self.ok:
             return "error: %s" % self.error
         n = len(self.rows)
+        if n == 0 and self.hint:
+            return "0 facts: %s" % self.hint
         if k == 0:
             return "%d fact%s" % (n, "" if n == 1 else "s")
         shown = "; ".join(fmt_fact(self.head, r) for r in self.rows[:k])
@@ -254,6 +257,7 @@ class VadalogKG:
 
     def rule_constraint(self, **kw):
         kw = dict(self.constraint_kwargs, **kw)
+        kw.pop("position_feedback", None)     # read by evaluate(), not the constraint
         if kw.get("position_constants") is True:
             kw["position_constants"] = self.position_tries()
         elif not kw.get("position_constants"):
@@ -423,12 +427,40 @@ class VadalogKG:
             res.rows = sorted((tuple(r) for r in out.relations.get(res.head, [])),
                               key=lambda r: tuple(map(str, r)))
             res.ok = True
+            if not res.rows and self.constraint_kwargs.get("position_feedback"):
+                res.hint = self.empty_hint(rule)
         except (VadalogError, ValueError) as err:
             res.error = str(err)
         res.seconds = time.perf_counter() - t0
         if res.ok and register:
             self._register(res)
         return res
+
+    def empty_hint(self, rule, max_hints=2):
+        """Why an empty rule is empty, when a positive atom has a quoted
+        constant at a position where it never occurs: 'Usher never occurs as
+        argument 1 of recording_artist (it occurs as argument 2)'.  None when
+        every such constant occurs where it is written (an empty join)."""
+        ordinal = lambda i: "argument %d" % (i + 1)
+        hints = []
+        for lit in rule.body:
+            if lit.negated:
+                continue
+            pred = lit.atom.name
+            rows = self.relations.get(self._view(pred), [])
+            for pos, term in enumerate(lit.atom.terms):
+                value = getattr(term, "value", None)
+                if type(term).__name__ != "Const" or not isinstance(value, str):
+                    continue
+                if any(len(r) > pos and r[pos] == value for r in rows):
+                    continue
+                where = sorted({i for r in rows for i, v in enumerate(r) if v == value})
+                hint = '"%s" never occurs as %s of %s' % (value, ordinal(pos), pred)
+                hint += (" (it occurs as %s)" % " and ".join(ordinal(i) for i in where)
+                         if where else " (it does not occur in %s)" % pred)
+                if hint not in hints:
+                    hints.append(hint)
+        return "; ".join(hints[:max_hints]) or None
 
     def add_rule(self, text):
         """Evaluate a rule and register its head as a new relation."""
